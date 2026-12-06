@@ -1,13 +1,15 @@
 import { NextResponse } from "next/server";
-import { getApiKeys, createApiKey } from "@/lib/localDb";
+import { getApiKeys, createApiKey, getSettings } from "@/lib/localDb";
 import { getConsistentMachineId } from "@/shared/utils/machineId";
+import { resolvePrincipal, userScope } from "@/lib/auth/principal";
 
 export const dynamic = "force-dynamic";
 
-// GET /api/keys - List API keys
-export async function GET() {
+// GET /api/keys - List API keys (an administrator sees all, a user only their own)
+export async function GET(request) {
   try {
-    const keys = await getApiKeys();
+    const scope = await userScope(request);
+    const keys = await getApiKeys(scope ? { ownerUserId: scope.userId } : {});
     return NextResponse.json({ keys });
   } catch (error) {
     console.log("Error fetching keys:", error);
@@ -25,9 +27,18 @@ export async function POST(request) {
       return NextResponse.json({ error: "Name is required" }, { status: 400 });
     }
 
+    const principal = await resolvePrincipal(request);
+    const isUser = principal && principal.role !== "admin";
+    if (isUser) {
+      const settings = await getSettings();
+      if (settings.userKeySelfService === false) {
+        return NextResponse.json({ error: "Creating keys is disabled. Ask an administrator." }, { status: 403 });
+      }
+    }
+
     // Always get machineId from server
     const machineId = await getConsistentMachineId();
-    const apiKey = await createApiKey(name, machineId);
+    const apiKey = await createApiKey(name, machineId, { ownerUserId: principal?.userId || null });
 
     return NextResponse.json({
       key: apiKey.key,
