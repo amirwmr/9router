@@ -35,6 +35,9 @@ export function getRetentionBatchSize() {
 export function getQueueLimits() {
   return {
     maxItems: int("REQUEST_LOG_QUEUE_MAX", 1000, { min: 1 }),
+    // Items hold whole request and response bodies: bound the queue by size too, or a slow
+    // database or object store with large (image) payloads could hold gigabytes.
+    maxQueueBytes: int("REQUEST_LOG_QUEUE_MAX_MB", 64, { min: 1 }) * 1024 * 1024,
     // A single body is cut here before it is stored (S3 mode). In DB mode the
     // observability "max JSON size" setting still applies, as before.
     maxBodyBytes: int("REQUEST_LOG_MAX_BODY_KB", 4096, { min: 1 }) * 1024,
