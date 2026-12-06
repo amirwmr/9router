@@ -1,23 +1,23 @@
 import { NextResponse } from "next/server";
-import { cookies } from "next/headers";
 import { getSettings } from "@/lib/localDb";
 import { fetchOidcDiscovery, getPublicOrigin, probeOidcClientSecret } from "@/lib/auth/oidc";
-import { verifyDashboardAuthToken } from "@/lib/auth/dashboardSession";
+import { resolvePrincipal, isAdmin } from "@/lib/auth/principal";
 
-async function canAccessTestRoute() {
-  const settings = await getSettings();
-  if (settings.requireLogin === false) return true;
+const normalizeIssuer = (v) => String(v || "").trim().replace(/\/+$/, "").toLowerCase();
 
-  const cookieStore = await cookies();
-  const token = cookieStore.get("auth_token")?.value;
-  return await verifyDashboardAuthToken(token);
+// Administrators only (also when requireLogin is off: everybody is one then). The route is
+// not public: the guard lets only /start, /callback (and SAML /acs, /metadata) through.
+async function denyUnlessAdmin(request) {
+  const principal = await resolvePrincipal(request);
+  if (!principal) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  if (!isAdmin(principal)) return NextResponse.json({ error: "Administrator access required" }, { status: 403 });
+  return null;
 }
 
 export async function POST(request) {
   try {
-    if (!(await canAccessTestRoute())) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+    const denied = await denyUnlessAdmin(request);
+    if (denied) return denied;
 
     const body = await request.json().catch(() => ({}));
     const settings = await getSettings();
@@ -25,10 +25,15 @@ export async function POST(request) {
     const issuerUrl = String(body.issuerUrl || settings.oidcIssuerUrl || "").trim();
     const clientId = String(body.clientId || settings.oidcClientId || "").trim();
     const scopes = String(body.scopes || settings.oidcScopes || "openid profile email").trim() || "openid profile email";
+    // The stored secret is only ever sent to the issuer and client it was saved for;
+    // a test against another issuer must bring its own secret.
+    const sameTarget =
+      normalizeIssuer(issuerUrl) === normalizeIssuer(settings.oidcIssuerUrl) &&
+      clientId === String(settings.oidcClientId || "").trim();
     const clientSecret = String(
       Object.prototype.hasOwnProperty.call(body, "clientSecret")
         ? body.clientSecret
-        : settings.oidcClientSecret || ""
+        : sameTarget ? settings.oidcClientSecret || "" : ""
     ).trim();
 
     if (!issuerUrl) {
