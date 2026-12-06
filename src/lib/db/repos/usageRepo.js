@@ -7,6 +7,7 @@ import { resolveKeyIdentity } from "./apiKeysRepo.js";
 import { getSettings } from "./settingsRepo.js";
 import { getTeamById } from "./teamsRepo.js";
 import { recordQuotaUsage } from "../../quota/enforce.js";
+import { hasTokenLimit } from "../../quota/limits.js";
 
 function maskApiKey(key) {
   if (!key || typeof key !== "string") return null;
@@ -329,13 +330,16 @@ export async function saveRequestUsage(entry) {
 
     if (inserted && who?.keyId) {
       // Count it against the key's and the team's budgets. Never lets a failure here lose the usage row.
+      // A key without a token budget (and no team) costs no query at all here.
       try {
         const team = who.teamId ? await getTeamById(who.teamId) : null;
-        await recordQuotaUsage(who, entry.tokens, {
-          settings: await getSettings(),
-          key: { name: who.keyName, limits: who.limits },
-          team,
-        });
+        if (hasTokenLimit(who.limits) || hasTokenLimit(team?.limits)) {
+          await recordQuotaUsage(who, entry.tokens, {
+            settings: await getSettings(),
+            key: { name: who.keyName, limits: who.limits },
+            team,
+          });
+        }
       } catch (e) {
         console.warn("[Quota] could not record usage:", e.message);
       }
