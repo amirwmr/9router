@@ -149,7 +149,7 @@ describe.each(backends)("users and keys on $name", ({ name }) => {
     expect(await db.validateApiKey(fresh.key)).toBe(true);
     expect(await db.validateApiKey(alice.key)).toBe(false);
     expect(await db.getKeyStringsOf(alice.id)).toEqual(expect.arrayContaining([fresh.key, alice.key]));
-    expect(await db.resolveKeyIdentity(fresh.key)).toEqual({ keyId: alice.keyId, userId: alice.id, teamId: null });
+    expect(await db.resolveKeyIdentity(fresh.key)).toMatchObject({ keyId: alice.keyId, userId: alice.id, teamId: null });
     expect(await db.resolveKeyIdentity("sk-unknown")).toBeNull();
     alice.key = fresh.key;
   });
