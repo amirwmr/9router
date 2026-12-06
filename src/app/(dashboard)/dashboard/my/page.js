@@ -1,0 +1,140 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import { Card, Button, Input, Badge } from "@/shared/components";
+import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
+
+function maskKey(key) {
+  return key && key.length > 14 ? `${key.slice(0, 8)}…${key.slice(-4)}` : key;
+}
+
+function fmt(n) {
+  return Number(n || 0).toLocaleString();
+}
+
+export default function MyPage() {
+  const [me, setMe] = useState(null);
+  const [error, setError] = useState("");
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [fresh, setFresh] = useState(null); // { id, key } shown right after create / rotate
+  const { copy } = useCopyToClipboard(2000);
+
+  const load = useCallback(async () => {
+    const res = await fetch("/api/me", { cache: "no-store" });
+    if (!res.ok) { setError("Could not load your account."); return; }
+    setMe(await res.json());
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  const call = async (url, init) => {
+    setBusy(true);
+    setError("");
+    try {
+      const res = await fetch(url, init);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+      return data;
+    } catch (e) {
+      setError(e.message);
+      return null;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const create = async () => {
+    if (!name.trim()) return;
+    const data = await call("/api/keys", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: name.trim() }) });
+    if (data) { setFresh({ id: data.id, key: data.key }); setName(""); load(); }
+  };
+  const rotate = async (id) => {
+    if (!window.confirm("Rotate this key? The current key stops working immediately.")) return;
+    const data = await call(`/api/keys/${id}/rotate`, { method: "POST" });
+    if (data) { setFresh({ id: data.id, key: data.key }); load(); }
+  };
+  const toggle = async (k) => {
+    await call(`/api/keys/${k.id}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ isActive: !k.isActive }) });
+    load();
+  };
+  const remove = async (id) => {
+    if (!window.confirm("Delete this key? This cannot be undone.")) return;
+    await call(`/api/keys/${id}`, { method: "DELETE" });
+    load();
+  };
+
+  if (!me) return <p className="text-text-muted">{error || "Loading…"}</p>;
+  const baseUrl = typeof window !== "undefined" ? `${window.location.origin}/v1` : "/v1";
+  const usage = me.usage;
+
+  return (
+    <div className="flex flex-col gap-6">
+      <Card title={me.user?.name || me.user?.username || "Your account"} subtitle={me.user?.email || ""}>
+        <div className="flex flex-wrap items-center gap-2 text-sm text-text-muted">
+          <Badge>{me.role}</Badge>
+          <span>Endpoint:</span>
+          <code className="px-1.5 py-0.5 rounded bg-bg font-mono text-xs">{baseUrl}</code>
+          <Button size="xs" variant="ghost" onClick={() => copy(baseUrl)}>Copy</Button>
+        </div>
+      </Card>
+
+      {error && <p className="text-sm text-red-500">{error}</p>}
+
+      {fresh && (
+        <Card title="Your new key" subtitle="Copy it now. It is shown here only until you leave this page.">
+          <div className="flex items-center gap-2">
+            <code className="flex-1 px-2 py-1 rounded bg-bg font-mono text-xs break-all">{fresh.key}</code>
+            <Button size="sm" onClick={() => copy(fresh.key)}>Copy</Button>
+            <Button size="sm" variant="ghost" onClick={() => setFresh(null)}>Hide</Button>
+          </div>
+        </Card>
+      )}
+
+      <Card title="Your keys" subtitle="Use a key as the API key of Claude Code, an SDK or any OpenAI-compatible client.">
+        {me.keys.length === 0 && <p className="text-sm text-text-muted mb-3">You have no keys yet.</p>}
+        <div className="flex flex-col divide-y divide-border-subtle">
+          {me.keys.map((k) => (
+            <div key={k.id} className="flex flex-wrap items-center gap-3 py-2">
+              <div className="min-w-0 flex-1">
+                <div className="text-sm font-medium">{k.name}</div>
+                <code className="text-xs text-text-muted font-mono">{maskKey(k.key)}</code>
+              </div>
+              <Badge>{k.isActive ? "active" : "disabled"}</Badge>
+              <Button size="xs" variant="outline" disabled={busy} onClick={() => toggle(k)}>{k.isActive ? "Disable" : "Enable"}</Button>
+              <Button size="xs" variant="outline" disabled={busy} onClick={() => rotate(k.id)}>Rotate</Button>
+              <Button size="xs" variant="danger" disabled={busy} onClick={() => remove(k.id)}>Delete</Button>
+            </div>
+          ))}
+        </div>
+        {me.selfService ? (
+          <div className="flex items-end gap-2 mt-4">
+            <Input label="New key name" value={name} onChange={(e) => setName(e.target.value)} placeholder="laptop, ci, …" />
+            <Button disabled={busy || !name.trim()} onClick={create}>Create key</Button>
+          </div>
+        ) : (
+          <p className="text-sm text-text-muted mt-4">Creating keys is turned off. Ask an administrator for a key.</p>
+        )}
+      </Card>
+
+      <Card title="Your usage" subtitle="Last 30 days, requests made with your keys.">
+        {!usage || usage.totals.requests === 0 ? (
+          <p className="text-sm text-text-muted">No requests yet.</p>
+        ) : (
+          <div className="flex flex-col gap-4 text-sm">
+            <div>
+              {fmt(usage.totals.requests)} requests, {fmt(usage.totals.promptTokens)} input tokens, {fmt(usage.totals.completionTokens)} output tokens
+            </div>
+            <table className="w-full text-left text-xs">
+              <thead className="text-text-muted"><tr><th className="py-1">Model</th><th>Requests</th><th>Input</th><th>Output</th></tr></thead>
+              <tbody>
+                {Object.entries(usage.byModel).map(([m, v]) => (
+                  <tr key={m} className="border-t border-border-subtle"><td className="py-1 font-mono">{m}</td><td>{fmt(v.requests)}</td><td>{fmt(v.promptTokens)}</td><td>{fmt(v.completionTokens)}</td></tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}
