@@ -2,6 +2,7 @@ import { getAdapter } from "../driver.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
 import { makeKv } from "../helpers/kvStore.js";
 import { eachSerial } from "../helpers/serial.js";
+import { publish, subscribe } from "../../cluster/events.js";
 
 const pricingKv = makeKv("pricing");
 const CACHE_TTL_MS = 5000;
@@ -11,6 +12,9 @@ let cache = { value: null, expiresAt: 0 };
 function invalidate() {
   cache = { value: null, expiresAt: 0 };
 }
+
+// Reset here and on every other instance after a pricing write.
+subscribe("pricing", invalidate);
 
 async function getUserPricing() {
   return await pricingKv.getAll();
@@ -81,7 +85,7 @@ export async function updatePricing(pricingData) {
       );
     });
   });
-  invalidate();
+  await publish("pricing");
   return await getUserPricing();
 }
 
@@ -106,12 +110,12 @@ export async function resetPricing(provider, model) {
       );
     }
   });
-  invalidate();
+  await publish("pricing");
   return await getUserPricing();
 }
 
 export async function resetAllPricing() {
   await pricingKv.clear();
-  invalidate();
+  await publish("pricing");
   return {};
 }

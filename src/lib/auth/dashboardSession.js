@@ -5,12 +5,14 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { DATA_DIR } from "@/lib/dataDir";
 import { getSettings } from "@/lib/localDb";
+import { getAdapter } from "@/lib/db/driver.js";
+import { readMeta, writeMeta } from "@/lib/db/helpers/metaStore.js";
+import { isSharedDatabase } from "@/lib/cluster/instance.js";
 
 const DEFAULT_PASSWORD = "123456";
 const SESSION_MAX_AGE_SEC = 24 * 60 * 60;
 
-function loadJwtSecret() {
-  if (process.env.JWT_SECRET) return process.env.JWT_SECRET;
+function loadJwtSecretFromFile() {
   const file = path.join(DATA_DIR, "jwt-secret");
   try {
     return fs.readFileSync(file, "utf8").trim();
@@ -21,7 +23,32 @@ function loadJwtSecret() {
   return generated;
 }
 
-const SECRET = new TextEncoder().encode(loadJwtSecret());
+// Instances sharing a PostgreSQL must sign and verify dashboard cookies with the same
+// key, otherwise a login handled by one instance is rejected by the next. Without
+// JWT_SECRET, the key is generated once and kept in the shared database.
+async function loadJwtSecretFromDatabase() {
+  const db = await getAdapter();
+  return db.withAdvisoryLock("jwt-secret", async () => {
+    const existing = await readMeta(db, "jwtSecret", null);
+    if (existing) return existing;
+    const generated = crypto.randomBytes(32).toString("hex");
+    await writeMeta(db, "jwtSecret", generated);
+    return generated;
+  });
+}
+
+let secretPromise = null;
+
+function getSecret() {
+  if (!secretPromise) {
+    secretPromise = (async () => {
+      let value = process.env.JWT_SECRET;
+      if (!value) value = isSharedDatabase() ? await loadJwtSecretFromDatabase() : loadJwtSecretFromFile();
+      return new TextEncoder().encode(value);
+    })().catch((e) => { secretPromise = null; throw e; });
+  }
+  return secretPromise;
+}
 
 export function shouldUseSecureCookie(request) {
   const forceSecureCookie = process.env.AUTH_COOKIE_SECURE === "true";
@@ -35,13 +62,13 @@ export async function createDashboardAuthToken(claims = {}) {
     .setProtectedHeader({ alg: "HS256" })
     .setIssuedAt()
     .setExpirationTime("24h")
-    .sign(SECRET);
+    .sign(await getSecret());
 }
 
 export async function verifyDashboardAuthToken(token) {
   if (!token) return false;
   try {
-    await jwtVerify(token, SECRET);
+    await jwtVerify(token, await getSecret());
     return true;
   } catch {
     return false;
@@ -51,7 +78,7 @@ export async function verifyDashboardAuthToken(token) {
 export async function getDashboardAuthSession(token) {
   if (!token) return null;
   try {
-    const { payload } = await jwtVerify(token, SECRET);
+    const { payload } = await jwtVerify(token, await getSecret());
     return payload;
   } catch {
     return null;
