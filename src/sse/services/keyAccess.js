@@ -157,6 +157,16 @@ export async function filterAdapterModels(ctx, augmented, original) {
   return out;
 }
 
+/**
+ * Whose accounts a /v1/models caller may use: `{ teamId }` for a key (null when it has
+ * no team; such a caller sees unassigned and shared accounts, as for requests).
+ */
+export async function getModelsTeamScope(request) {
+  const apiKey = extractClientApiKey(request);
+  const record = apiKey ? await getApiKeyByKey(apiKey) : null;
+  return { teamId: record?.teamId || null };
+}
+
 /** /v1/models: a restricted key sees only the combos and models it may call. */
 export async function filterModelsListForKey(ctx, list) {
   if (!ctx || !Array.isArray(list)) return list;

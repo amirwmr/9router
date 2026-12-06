@@ -6,10 +6,12 @@ import {
   getProviderAlias,
   isAnthropicCompatibleProvider,
   isOpenAICompatibleProvider,
+  resolveProviderId,
 } from "@/shared/constants/providers";
 import { getProviderConnections, getCombos, getCustomModels, getModelAliases } from "@/lib/localDb";
 import { getDisabledModels } from "@/lib/disabledModelsDb";
-import { getKeyAccessContext, filterModelsListForKey } from "@/sse/services/keyAccess.js";
+import { getKeyAccessContext, filterModelsListForKey, getModelsTeamScope } from "@/sse/services/keyAccess.js";
+import { connectionVisibleToTeam } from "@/sse/services/requestContext.js";
 import { resolveKiroModels } from "open-sse/services/kiroModels.js";
 import { resolveKimchiModels } from "open-sse/services/kimchiModels.js";
 import { resolveQoderModels, routableQoderModels } from "open-sse/services/qoderModels.js";
@@ -365,15 +367,47 @@ function comboSeatLimits(combo, combosByName, visiting = new Set()) {
  * Build OpenAI-format models list filtered by service kinds.
  * @param {string[]} kindFilter - List of service kinds to include (e.g. ["llm"], ["webSearch","webFetch"]).
  */
+// A combo is worth listing for a team key when at least one member can be served by an
+// account the key may use (members that are combos themselves are followed one level at
+// a time; an unreadable member is given the benefit of the doubt).
+function comboServableByTeam(combo, connections, activeConnectionByProvider, combosByName, seen = new Set()) {
+  if (seen.has(combo.name)) return false;
+  seen.add(combo.name);
+  const members = Array.isArray(combo.models) ? combo.models : [];
+  if (members.length === 0) return true;
+  const providers = new Set(connections.map((c) => c.provider));
+  for (const entry of activeConnectionByProvider.keys()) providers.add(entry);
+  return members.some((member) => {
+    const id = typeof member === "string" ? member : member?.model;
+    if (typeof id !== "string" || !id) return true;
+    const nested = combosByName.get(id);
+    if (nested) return comboServableByTeam(nested, connections, activeConnectionByProvider, combosByName, seen);
+    const slash = id.indexOf("/");
+    if (slash < 0) return true;
+    return providers.has(resolveProviderId(id.slice(0, slash)));
+  });
+}
+
 export async function buildModelsList(kindFilter, options = {}) {
   // When this header is present, the /v1/models request came from another
   // 9router instance's fetchCompatibleModelIds — skip dynamic fetch to break
   // cross-instance recursive loops.
   const skipDynamicFetch = options.skipDynamicFetch === true;
   let connections = [];
+  let hiddenByTeam = false;
+  let teamRestricted = false; // some accounts are not this caller's: combos are judged by what is left
   try {
     connections = await getProviderConnections();
     connections = connections.filter(c => c.isActive !== false);
+    // Teams: a key lists only what its own accounts can serve (its team's connections
+    // and the shared ones; a key with no team sees the unassigned and shared ones), the
+    // same rule the request path applies when it picks an account.
+    if (options.teamScope) {
+      const before = connections.length;
+      connections = connections.filter((c) => connectionVisibleToTeam(c, options.teamScope.teamId));
+      hiddenByTeam = before > 0 && connections.length === 0;
+      teamRestricted = connections.length < before;
+    }
   } catch (e) {
     console.log("Could not fetch providers, returning all models");
   }
@@ -436,6 +470,7 @@ export async function buildModelsList(kindFilter, options = {}) {
   // Combos first (filtered by kind). Web combos expose `kind` so AI knows search vs fetch.
   for (const combo of combos) {
     if (!comboMatchesKinds(combo, kindFilter)) continue;
+    if (teamRestricted && !comboServableByTeam(combo, connections, activeConnectionByProvider, combosByName)) continue;
     const entry = {
       id: combo.name,
       object: "model",
@@ -457,7 +492,7 @@ export async function buildModelsList(kindFilter, options = {}) {
     models.push(entry);
   }
 
-  if (connections.length === 0) {
+  if (connections.length === 0 && !hiddenByTeam) {
     // DB unavailable -> return static models, filtered by per-model kind
     for (const [alias, providerModels] of Object.entries(PROVIDER_MODELS)) {
       const providerId = ALIAS_TO_PROVIDER_ID[alias] || alias;
@@ -724,7 +759,7 @@ export async function GET(request) {
     const skipDynamicFetch = request?.headers?.get(INTERNAL_MODELS_FETCH_HEADER) === "1";
     const data = await filterModelsListForKey(
       await getKeyAccessContext(request),
-      await buildModelsList([LLM_KIND], { skipDynamicFetch })
+      await buildModelsList([LLM_KIND], { skipDynamicFetch, teamScope: await getModelsTeamScope(request) })
     );
     return Response.json({ object: "list", data }, {
       headers: { "Access-Control-Allow-Origin": "*" },

@@ -98,6 +98,6 @@ When a team has no account for the provider in the request: HTTP 403 `Your team 
 
 ## Not covered
 
-* `/v1/models` lists models by key access (allow-list), not by which accounts a team has.
+* `/v1/models` lists what the key can use: its allow-list, and only providers it has an account for (its team's accounts and the shared ones; a key without a team sees the unassigned and shared ones). A combo is listed when at least one member can be served.
 * Interactive provider logins add connections as unassigned; assign them afterwards.
 * Budgets per team: see the quota feature (`MULTI_USER.md` is extended there).
