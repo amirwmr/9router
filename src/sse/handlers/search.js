@@ -14,7 +14,7 @@ import * as log from "../utils/logger.js";
 import { updateProviderCredentials, checkAndRefreshToken } from "../services/tokenRefresh.js";
 import { handleComboChat, getComboModelsFromData } from "open-sse/services/combo.js";
 import { getKeyAccessContext, enforceKeyAccessProvider } from "../services/keyAccess.js";
-import { withRequestContext } from "../services/requestContext.js";
+import { withRequestContext, getRequestContext } from "../services/requestContext.js";
 
 /**
  * Handle web search request for the SSE/Next.js server.
@@ -22,7 +22,9 @@ import { withRequestContext } from "../services/requestContext.js";
  *
  * @param {Request} request
  */
-async function handleSearchImpl(request) {
+export async function handleSearch(request) {
+  // Entered from outside a request context (a route, a test): run again inside one.
+  if (!getRequestContext()) return withRequestContext(handleSearch)(request);
   let body;
   try {
     body = await request.json();
@@ -236,5 +238,3 @@ async function handleSingleProviderSearch(body, providerInput, request, apiKey, 
     return result.response;
   }
 }
-
-export const handleSearch = withRequestContext(handleSearchImpl);

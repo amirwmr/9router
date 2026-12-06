@@ -12,7 +12,7 @@ import { AI_PROVIDERS } from "@/shared/constants/providers";
 import * as log from "../utils/logger.js";
 import { checkAndRefreshToken } from "../services/tokenRefresh.js";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy.js";
-import { withRequestContext } from "../services/requestContext.js";
+import { withRequestContext, getRequestContext } from "../services/requestContext.js";
 
 // Providers requiring credentials for STT
 const CREDENTIALED_PROVIDERS = new Set(
@@ -38,7 +38,9 @@ async function resolveCustomModelTransport(provider, model) {
   }
 }
 
-async function handleSttImpl(request) {
+export async function handleStt(request) {
+  // Entered from outside a request context (a route, a test): run again inside one.
+  if (!getRequestContext()) return withRequestContext(handleStt)(request);
   let formData;
   try {
     formData = await request.formData();
@@ -139,5 +141,3 @@ async function handleSttImpl(request) {
     return result.response || errorResponse(result.status, result.error);
   }
 }
-
-export const handleStt = withRequestContext(handleSttImpl);
