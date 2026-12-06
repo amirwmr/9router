@@ -97,7 +97,7 @@ export async function writeLimits(db, table, id, limits, withExpiry) {
   for (const [k, col] of Object.entries(LIMIT_COLUMNS)) {
     if (Object.hasOwn(limits, k)) { sets.push(`${col} = ?`); params.push(limits[k]); }
   }
-  if (withExpiry && Object.hasOwn(limits, "expiresAt")) { sets.push("expiresAt = ?"); params.push(limits.expiresAt); }
+  if (withExpiry && Object.hasOwn(limits, "expiresAt")) { sets.push("expiresAt = ?", "expiryNotifiedAt = NULL"); params.push(limits.expiresAt); }
   if (sets.length) await db.run(`UPDATE ${table} SET ${sets.join(", ")} WHERE id = ?`, [...params, id]);
 }
 
@@ -162,4 +162,24 @@ export async function resolveKeyIdentity(key) {
   const db = await getAdapter();
   const row = await db.get(`SELECT id, name, ownerUserId, teamId, limitDaily, limitMonthly, limitTotal, limitRpm, limitConcurrent FROM apiKeys WHERE key = ?`, [key]);
   return row ? { keyId: row.id, userId: row.ownerUserId || null, teamId: row.teamId || null, keyName: row.name, limits: limitsFromRow(row) } : null;
+}
+
+/**
+ * Keys that expire within `withinMs` and have not been announced yet. Each is claimed with
+ * a conditional UPDATE, so even if two instances sweep at once only one gets the key.
+ */
+export async function claimExpiringKeys(withinMs, now = new Date()) {
+  const db = await getAdapter();
+  const horizon = new Date(now.getTime() + withinMs).toISOString();
+  const rows = await db.all(
+    `SELECT id, name, ownerUserId, teamId, expiresAt FROM apiKeys
+      WHERE expiresAt IS NOT NULL AND expiresAt > ? AND expiresAt <= ? AND expiryNotifiedAt IS NULL AND isActive = 1`,
+    [now.toISOString(), horizon]
+  );
+  const claimed = [];
+  for (const r of rows) {
+    const res = await db.run(`UPDATE apiKeys SET expiryNotifiedAt = ? WHERE id = ? AND expiryNotifiedAt IS NULL`, [now.toISOString(), r.id]);
+    if ((res?.changes ?? 0) > 0) claimed.push({ id: r.id, name: r.name, ownerUserId: r.ownerUserId || null, teamId: r.teamId || null, expiresAt: r.expiresAt });
+  }
+  return claimed;
 }

@@ -3,7 +3,7 @@
 // pre-change safety backup in migrate.js: when the stored version is lower,
 // one lightweight DB backup is taken before applying schema changes. Forgetting
 // to bump only skips that backup — it does NOT break the additive auto-sync.
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 
 export const PRAGMA_SQL = `
 PRAGMA journal_mode = WAL;
@@ -107,6 +107,8 @@ export const TABLES = {
       limitConcurrent: "INTEGER",
       // ISO time after which the key is refused (the key stays listed).
       expiresAt: "TEXT",
+      // Set when the "expires in 7 days" notice went out, so it goes out once.
+      expiryNotifiedAt: "TEXT",
     },
     indexes: [
       "CREATE INDEX IF NOT EXISTS idx_ak_key ON apiKeys(key)",
@@ -132,6 +134,32 @@ export const TABLES = {
       limitRpm: "INTEGER",
       limitConcurrent: "INTEGER",
     },
+  },
+  // A person asks for a key; an administrator edits and approves or rejects it.
+  keyRequests: {
+    columns: {
+      id: "TEXT PRIMARY KEY",
+      userId: "TEXT NOT NULL",
+      teamId: "TEXT",
+      name: "TEXT NOT NULL",
+      purpose: "TEXT",
+      // What was asked for / what is granted: JSON { models: [], limits: {...}, expiresAt }
+      wanted: "TEXT NOT NULL",
+      granted: "TEXT",
+      // pending | approved | rejected | cancelled
+      status: "TEXT NOT NULL DEFAULT 'pending'",
+      createdAt: "TEXT NOT NULL",
+      decidedAt: "TEXT",
+      decidedBy: "TEXT",
+      decisionReason: "TEXT",
+      keyId: "TEXT",
+      // The key string is handed over once (claim); this is when.
+      claimedAt: "TEXT",
+    },
+    indexes: [
+      "CREATE INDEX IF NOT EXISTS idx_kr_status ON keyRequests(status, createdAt)",
+      "CREATE INDEX IF NOT EXISTS idx_kr_user ON keyRequests(userId)",
+    ],
   },
   // Usage counters, one row per (scope, id, period). scope: "key" | "team".
   // period: "d:YYYY-MM-DD" and "m:YYYY-MM" (UTC), "t" (total), "r:YYYY-MM-DDTHH:MM"
