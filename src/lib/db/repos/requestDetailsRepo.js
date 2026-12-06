@@ -2,6 +2,8 @@ import { getAdapter } from "../driver.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
 import { subscribe } from "../../cluster/events.js";
 import { createLogQueue, approxBytes } from "../../requestLog/queue.js";
+import { runPool, yieldToEventLoop } from "../../requestLog/pool.js";
+import { eachSerial, mapSerial } from "../helpers/serial.js";
 import { buildLogRecord } from "../../requestLog/record.js";
 import { bodyStoreKind, putBodies, getBodies } from "../../requestLog/bodyStore.js";
 import { getQueueLimits, getRetentionDays, shouldScrubValues } from "../../requestLog/config.js";
@@ -120,21 +122,14 @@ function generateDetailId(model) {
   return `${timestamp}-${random}-${modelPart}`;
 }
 
-async function pool(items, limit, fn) {
-  let i = 0;
-  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (i < items.length) { const item = items[i++]; await fn(item); }
-  });
-  await Promise.all(workers);
-}
-
 const COLUMNS = [
   "id", "timestamp", "provider", "model", "connectionId", "status", "data",
   "apiKeyId", "apiKeyName", "ownerUserId", "requestedModel", "endpoint", "httpStatus",
   "inputTokens", "outputTokens", "cachedTokens", "cacheCreationTokens", "reasoningTokens",
   "latencyMs", "ttftMs", "clientIp", "userAgent", "bodyStore", "bodyKey", "bodyBytes",
 ];
-const UPSERT_SQL = `INSERT INTO requestDetails(${COLUMNS.join(", ")}) VALUES(${COLUMNS.map(() => "?").join(", ")}) ON CONFLICT(id) DO UPDATE SET ${COLUMNS.filter((c) => c !== "id").map((c) => `${c} = excluded.${c}`).join(", ")}`;
+const UPDATE_LIST = COLUMNS.filter((c) => c !== "id").map((c) => `${c} = excluded.${c}`).join(", ");
+const UPSERT_SQL = `INSERT INTO requestDetails(${COLUMNS.join(", ")}) VALUES(${COLUMNS.map(() => "?").join(", ")}) ON CONFLICT(id) DO UPDATE SET ${UPDATE_LIST}`;
 
 async function existingBodyKeys(db, ids) {
   if (!ids.length) return new Map();
@@ -149,24 +144,24 @@ async function processBatch(items) {
   const limits = getQueueLimits();
   const scrub = shouldScrubValues();
 
-  const records = [];
-  for (const item of items) {
+  const records = await mapSerial(items, async (item) => {
     if (!item.id) item.id = generateDetailId(item.model);
     if (!item.timestamp) item.timestamp = new Date().toISOString();
     const key = await resolveKeyInfo(item.apiKey);
-    records.push(buildLogRecord(item, {
+    const record = buildLogRecord(item, {
       key,
       maxBodyBytes: kind === "s3" ? limits.maxBodyBytes : config.maxJsonSize,
       previewChars: kind === "s3" ? 2000 : 200,
       scrub,
-    }));
+    });
     // Redacting a large prompt is CPU work: let other requests run in between.
-    await new Promise((r) => setImmediate(r));
-  }
+    await yieldToEventLoop();
+    return record;
+  });
 
   if (kind === "s3") {
     const keys = await existingBodyKeys(db, records.map((r) => r.meta.id));
-    await pool(records, 4, async (rec) => {
+    await runPool(records, 4, async (rec) => {
       rec.bodyStore = "s3";
       rec.bodyKey = keys.get(rec.meta.id) || null;
       if (rec.meta.interim) return; // bodies of a streamed request arrive with its completion
@@ -184,18 +179,18 @@ async function processBatch(items) {
   }
 
   await db.transaction(async () => {
-    for (const rec of records) {
+    await eachSerial(records, (rec) => {
       const c = rec.columns;
       const inline = kind === "db";
       const data = stringifyJson(inline ? { ...rec.meta, ...rec.bodies } : rec.meta);
-      await db.run(UPSERT_SQL, [
+      return db.run(UPSERT_SQL, [
         c.id, c.timestamp, c.provider, c.model, c.connectionId, c.status, data,
         c.apiKeyId, c.apiKeyName, c.ownerUserId, c.requestedModel, c.endpoint, c.httpStatus,
         c.inputTokens, c.outputTokens, c.cachedTokens, c.cacheCreationTokens, c.reasoningTokens,
         c.latencyMs, c.ttftMs, c.clientIp, c.userAgent,
         inline ? "db" : "s3", rec.bodyKey || null, rec.bodyBytes ?? null,
       ]);
-    }
+    });
 
     // The old count cap only applies to the plain database store with no retention
     // policy: trimming rows of an object store would orphan their objects.
@@ -300,38 +295,53 @@ function summaryFromRow(row) {
  *   ownerUserId, endpoint, q (text over metadata), startDate, endDate, page, pageSize,
  *   scope ({ ownerUserId } | { apiKeyIds: [...] } from requestLog/access.js).
  */
-export async function getRequestDetails(filter = {}) {
-  const db = await getAdapter();
+// Filters that are one equality: filter name -> column.
+const EQUALITY_FILTERS = {
+  provider: "provider", connectionId: "connectionId", status: "status", apiKeyId: "apiKeyId",
+  apiKeyName: "apiKeyName", ownerUserId: "ownerUserId", endpoint: "endpoint",
+};
+const SEARCH_COLUMNS = ["id", "provider", "model", "requestedModel", "endpoint", "apiKeyName", "clientIp", "userAgent"];
+
+// The text search: every metadata column, case-insensitive, `%` and `_` taken literally.
+function searchCondition(q) {
+  const like = `%${likeEscape(String(q).toLowerCase())}%`;
+  return { sql: `(${SEARCH_COLUMNS.map((c) => `LOWER(${c}) LIKE ? ESCAPE '!'`).join(" OR ")})`, params: SEARCH_COLUMNS.map(() => like) };
+}
+
+// Who may see which rows: a scope that names nothing matches nothing, never everything.
+function scopeCondition({ ownerUserId, apiKeyIds }) {
+  const parts = [];
+  const params = [];
+  if (ownerUserId) { parts.push("ownerUserId = ?"); params.push(ownerUserId); }
+  if (Array.isArray(apiKeyIds) && apiKeyIds.length) {
+    parts.push(`apiKeyId IN (${apiKeyIds.map(() => "?").join(",")})`);
+    params.push(...apiKeyIds);
+  }
+  return { sql: parts.length ? `(${parts.join(" OR ")})` : "1 = 0", params };
+}
+
+// The WHERE conditions of a list request and their parameters.
+function filterConditions(filter) {
   const conds = [];
   const params = [];
+  const add = (sql, ...values) => { conds.push(sql); params.push(...values); };
 
-  if (filter.provider) { conds.push("provider = ?"); params.push(filter.provider); }
-  if (filter.model) { conds.push("(model = ? OR requestedModel = ?)"); params.push(filter.model, filter.model); }
-  if (filter.connectionId) { conds.push("connectionId = ?"); params.push(filter.connectionId); }
-  if (filter.status) { conds.push("status = ?"); params.push(filter.status); }
-  if (filter.httpStatus) { conds.push("httpStatus = ?"); params.push(Number(filter.httpStatus)); }
-  if (filter.apiKeyId) { conds.push("apiKeyId = ?"); params.push(filter.apiKeyId); }
-  if (filter.apiKeyName) { conds.push("apiKeyName = ?"); params.push(filter.apiKeyName); }
-  if (filter.ownerUserId) { conds.push("ownerUserId = ?"); params.push(filter.ownerUserId); }
-  if (filter.endpoint) { conds.push("endpoint = ?"); params.push(filter.endpoint); }
-  if (filter.startDate) { conds.push("timestamp >= ?"); params.push(new Date(filter.startDate).toISOString()); }
-  if (filter.endDate) { conds.push("timestamp <= ?"); params.push(new Date(filter.endDate).toISOString()); }
-  if (filter.q) {
-    const like = `%${likeEscape(String(filter.q).toLowerCase())}%`;
-    const cols = ["id", "provider", "model", "requestedModel", "endpoint", "apiKeyName", "clientIp", "userAgent"];
-    conds.push(`(${cols.map((c) => `LOWER(${c}) LIKE ? ESCAPE '!'`).join(" OR ")})`);
-    params.push(...cols.map(() => like));
+  for (const [name, column] of Object.entries(EQUALITY_FILTERS)) {
+    if (filter[name]) add(`${column} = ?`, filter[name]);
   }
-  if (filter.scope) {
-    const { ownerUserId, apiKeyIds } = filter.scope;
-    const parts = [];
-    if (ownerUserId) { parts.push("ownerUserId = ?"); params.push(ownerUserId); }
-    if (Array.isArray(apiKeyIds)) {
-      if (apiKeyIds.length) { parts.push(`apiKeyId IN (${apiKeyIds.map(() => "?").join(",")})`); params.push(...apiKeyIds); }
-    }
-    // A scope that names nothing matches nothing, never everything.
-    conds.push(parts.length ? `(${parts.join(" OR ")})` : "1 = 0");
+  if (filter.model) add("(model = ? OR requestedModel = ?)", filter.model, filter.model);
+  if (filter.httpStatus) add("httpStatus = ?", Number(filter.httpStatus));
+  if (filter.startDate) add("timestamp >= ?", new Date(filter.startDate).toISOString());
+  if (filter.endDate) add("timestamp <= ?", new Date(filter.endDate).toISOString());
+  for (const extra of [filter.q && searchCondition(filter.q), filter.scope && scopeCondition(filter.scope)].filter(Boolean)) {
+    add(extra.sql, ...extra.params);
   }
+  return { conds, params };
+}
+
+export async function getRequestDetails(filter = {}) {
+  const db = await getAdapter();
+  const { conds, params } = filterConditions(filter);
 
   const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
   const cntRow = await db.get(`SELECT COUNT(*) as c FROM requestDetails ${where}`, params);
@@ -360,6 +370,22 @@ export async function getDistinctProviders() {
   return rows.map((r) => r.provider);
 }
 
+// Reads the bodies kept in the object store into `detail`; failures are recorded on it, never thrown.
+async function attachStoredBodies(detail, row) {
+  if (!row.bodyKey) {
+    if (!detail.bodyError) detail.bodyPending = true;
+    return;
+  }
+  try {
+    const stored = await getBodies(row.bodyKey);
+    if (stored) Object.assign(detail, stored);
+    else detail.bodyError = "object_missing";
+  } catch (e) {
+    detail.bodyError = "fetch_failed";
+    console.error("[requestLog] body fetch failed:", e?.message || e);
+  }
+}
+
 /**
  * One log with its bodies. Bodies kept in an object store are fetched now; if that
  * fails the metadata is still returned with `bodyError` set.
@@ -367,23 +393,9 @@ export async function getDistinctProviders() {
 export async function getRequestDetailById(id, { bodies = true } = {}) {
   const db = await getAdapter();
   const row = await db.get(`SELECT data, bodyStore, bodyKey, apiKeyId, ownerUserId FROM requestDetails WHERE id = ?`, [id]);
-  if (!row) return null;
-  const detail = parseJson(row.data, null);
-  if (!detail) return detail;
-  if (row.bodyStore === "s3" && bodies) {
-    if (!row.bodyKey) {
-      if (!detail.bodyError) detail.bodyPending = true;
-    } else {
-      try {
-        const bodies = await getBodies(row.bodyKey);
-        if (bodies) Object.assign(detail, bodies);
-        else detail.bodyError = "object_missing";
-      } catch (e) {
-        detail.bodyError = "fetch_failed";
-        console.error("[requestLog] body fetch failed:", e?.message || e);
-      }
-    }
-  }
+  const detail = row ? parseJson(row.data, null) : null;
+  if (!detail) return null;
+  if (row.bodyStore === "s3" && bodies) await attachStoredBodies(detail, row);
   // Ownership as stored, for the access check (the log's own data repeats it).
   detail.apiKeyId = detail.apiKeyId ?? row.apiKeyId ?? null;
   detail.ownerUserId = detail.ownerUserId ?? row.ownerUserId ?? null;

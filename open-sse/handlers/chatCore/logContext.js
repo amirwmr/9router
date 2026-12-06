@@ -3,7 +3,8 @@
  * once per request in chatCore and added to every saved detail; the raw key is turned
  * into key id / owner by the log writer and never stored.
  */
-export function buildLogContext({ apiKey, clientRawRequest, userAgent, clientIp }) {
+export function buildLogContext({ apiKey, clientRawRequest, userAgent }) {
+  const clientIp = clientRawRequest?.clientIp;
   return {
     apiKey: apiKey || undefined,
     requestedModel: clientRawRequest?.body?.model || undefined,

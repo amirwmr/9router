@@ -1,10 +1,19 @@
 // Request log settings from the environment. Read lazily so tests and operators can
 // change them without a module reload.
 
+// The string without leading and trailing `/`, by scanning (a regex with two alternatives backtracks).
+function trimSlashes(value) {
+  let start = 0;
+  let end = value.length;
+  while (start < end && value[start] === "/") start++;
+  while (end > start && value[end - 1] === "/") end--;
+  return value.slice(start, end);
+}
+
 function int(name, def, { min = 0 } = {}) {
   const raw = process.env[name];
   if (raw === undefined || raw === "") return def;
-  const n = parseInt(raw, 10);
+  const n = Number.parseInt(raw, 10);
   return Number.isFinite(n) && n >= min ? n : def;
 }
 
@@ -54,7 +63,7 @@ export function getS3Config() {
   return {
     endpoint,
     bucket: process.env.REQUEST_LOG_S3_BUCKET || "",
-    prefix: String(process.env.REQUEST_LOG_S3_PREFIX || "request-logs").replace(/^\/+|\/+$/g, ""),
+    prefix: trimSlashes(String(process.env.REQUEST_LOG_S3_PREFIX || "request-logs")),
     region,
     // Custom endpoints (MinIO, Ceph, Garage) almost always want path-style.
     pathStyle: bool("REQUEST_LOG_S3_PATH_STYLE", Boolean(endpoint)),

@@ -41,7 +41,8 @@ export function buildBodyKey(prefix, id, timestamp) {
   const dd = String(day.getUTCDate()).padStart(2, "0");
   const safe = String(id).replace(/[^A-Za-z0-9._-]+/g, "-").slice(0, 100);
   const hash = createHash("sha256").update(String(id)).digest("hex").slice(0, 8);
-  return `${prefix ? `${prefix}/` : ""}${yyyy}/${mm}/${dd}/${safe}-${hash}.json.gz`;
+  const root = prefix ? `${prefix}/` : "";
+  return `${root}${yyyy}/${mm}/${dd}/${safe}-${hash}.json.gz`;
 }
 
 export function bodyStoreKind() {

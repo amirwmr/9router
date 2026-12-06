@@ -6,12 +6,13 @@ import http from "node:http";
 import https from "node:https";
 import fs from "node:fs";
 import { createHash, createHmac } from "node:crypto";
+import { sleep } from "../db/helpers/serial.js";
 
 const sha256hex = (data) => createHash("sha256").update(data).digest("hex");
 const hmac = (key, data) => createHmac("sha256", key).update(data).digest();
 
 // RFC 3986 encoding as S3 requires: everything but unreserved characters.
-const encodeSegment = (s) => encodeURIComponent(s).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+const encodeSegment = (s) => encodeURIComponent(s).replace(/[!'()*]/g, (c) => `%${c.codePointAt(0).toString(16).toUpperCase()}`);
 const encodePath = (p) => p.split("/").map(encodeSegment).join("/");
 
 /**
@@ -24,7 +25,8 @@ export function signRequest({ method, host, path, query = "", headers = {}, payl
   const all = { host, "x-amz-date": amzDate, "x-amz-content-sha256": payloadHash };
   if (sessionToken) all["x-amz-security-token"] = sessionToken;
   for (const [k, v] of Object.entries(headers)) all[k.toLowerCase()] = String(v).trim().replace(/\s+/g, " ");
-  const names = Object.keys(all).sort();
+  // Code-point order, as SigV4 requires (not the locale's).
+  const names = Object.keys(all).sort((a, b) => Number(a > b) - Number(a < b));
   const canonicalHeaders = names.map((n) => `${n}:${all[n]}\n`).join("");
   const signedHeaders = names.join(";");
   const canonicalRequest = [method, path, query, canonicalHeaders, signedHeaders, payloadHash].join("\n");
@@ -93,19 +95,16 @@ export function createS3Client(cfg) {
   function errorFrom(res, what) {
     const text = res.body.toString("utf8");
     const code = (text.match(/<Code>([^<]+)<\/Code>/) || [])[1] || "";
-    return new S3Error(`S3 ${what} -> ${res.status}${code ? ` ${code}` : ""}`, { status: res.status, code, retryable: res.status >= 500 || res.status === 429 });
+    const suffix = code ? ` ${code}` : "";
+    return new S3Error(`S3 ${what} -> ${res.status}${suffix}`, { status: res.status, code, retryable: res.status >= 500 || res.status === 429 });
   }
 
-  async function withRetry(fn, attempts = 3) {
-    let last;
-    for (let i = 0; i < attempts; i++) {
-      try { return await fn(); } catch (e) {
-        last = e;
-        if (!(e instanceof S3Error) || !e.retryable || i === attempts - 1) throw e;
-        await new Promise((r) => setTimeout(r, 100 * 2 ** i));
-      }
-    }
-    throw last;
+  // Call `fn` again after a short, growing pause while the failure is a retryable S3 one.
+  function withRetry(fn, attempts = 3, i = 0) {
+    return Promise.resolve().then(fn).catch((e) => {
+      if (!(e instanceof S3Error) || !e.retryable || i >= attempts - 1) throw e;
+      return sleep(100 * 2 ** i).then(() => withRetry(fn, attempts, i + 1));
+    });
   }
 
   return {

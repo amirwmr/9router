@@ -8,24 +8,26 @@
  * Walks the structure instead of serialising it, so it costs no copy of a large body, and
  * stops counting once `cap` is passed.
  */
+// The bytes of one node of the structure on its own; its children go to `push`.
+function nodeBytes(v, seen, push) {
+  if (typeof v === "string") return v.length;
+  if (v === null || v === undefined) return 0;
+  if (typeof v !== "object") return 8;
+  if (seen.has(v)) return 0;
+  seen.add(v);
+  if (typeof v.byteLength === "number") return v.byteLength;
+  if (Array.isArray(v)) { v.forEach(push); return 16; }
+  const keys = Object.keys(v);
+  keys.forEach((k) => push(v[k]));
+  return 16 + keys.reduce((n, k) => n + k.length, 0);
+}
+
 export function approxBytes(value, cap = Infinity) {
-  let total = 0;
   const stack = [value];
   const seen = new Set();
-  while (stack.length && total <= cap) {
-    const v = stack.pop();
-    if (typeof v === "string") { total += v.length; continue; }
-    if (v === null || v === undefined) continue;
-    if (typeof v === "object") {
-      if (seen.has(v)) continue;
-      seen.add(v);
-      if (typeof v.byteLength === "number") { total += v.byteLength; continue; }
-      total += 16;
-      if (Array.isArray(v)) { for (const x of v) stack.push(x); } else { for (const k of Object.keys(v)) { total += k.length; stack.push(v[k]); } }
-      continue;
-    }
-    total += 8;
-  }
+  const push = (x) => stack.push(x);
+  let total = 0;
+  while (stack.length && total <= cap) total += nodeBytes(stack.pop(), seen, push);
   return total;
 }
 
@@ -87,28 +89,36 @@ export function createLogQueue({ maxItems = 1000, maxBytes = Infinity, sizeOf = 
     return "queued";
   }
 
-  async function drain() {
+  // The next batch, removed from the queue.
+  function takeBatch() {
     const size = Math.max(1, typeof batchSize === "function" ? batchSize() : batchSize);
-    while (pending.size > 0) {
-      const batch = [];
-      for (const [id, item] of pending) {
-        batch.push(item);
-        pending.delete(id);
-        forget(id);
-        if (batch.length >= size) break;
-      }
-      stats.batches++;
-      try {
-        const result = await process(batch);
+    const batch = [];
+    for (const [id, item] of pending) {
+      batch.push(item);
+      pending.delete(id);
+      forget(id);
+      if (batch.length >= size) break;
+    }
+    return batch;
+  }
+
+  // Write batches one after the other until the queue is empty.
+  function drain() {
+    if (pending.size === 0) return Promise.resolve();
+    const batch = takeBatch();
+    stats.batches++;
+    return Promise.resolve()
+      .then(() => process(batch))
+      .then((result) => {
         const written = result?.written ?? batch.length;
         stats.written += written;
         try { onEvent("written", written); } catch { /* ignore */ }
-      } catch (e) {
+      }, (e) => {
         stats.failed += batch.length;
         try { onEvent("failed", batch.length); } catch { /* ignore */ }
         console.error("[requestLog] batch failed:", e?.message || e);
-      }
-    }
+      })
+      .then(drain);
   }
 
   /** Persist everything queued; concurrent callers share one run. */
