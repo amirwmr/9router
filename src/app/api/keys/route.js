@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getApiKeys, createApiKey, getSettings } from "@/lib/localDb";
+import { getApiKeys, createApiKey, getSettings, countTeams, getTeamsOfUser, getTeamById } from "@/lib/localDb";
 import { getConsistentMachineId } from "@/shared/utils/machineId";
 import { resolvePrincipal, userScope } from "@/lib/auth/principal";
 
@@ -36,15 +36,36 @@ export async function POST(request) {
       }
     }
 
+    // Every key of a person belongs to one of their teams (once teams exist at all);
+    // an administrator may also create a key for any team, or none.
+    let teamId = null;
+    if (isUser) {
+      if ((await countTeams()) > 0) {
+        const mine = await getTeamsOfUser(principal.userId);
+        if (mine.length === 0) {
+          return NextResponse.json({ error: "You are not in a team yet. Ask an administrator to add you to one." }, { status: 403 });
+        }
+        const chosen = body.teamId ? mine.find((t) => t.id === body.teamId) : (mine.length === 1 ? mine[0] : null);
+        if (!chosen) {
+          return NextResponse.json({ error: body.teamId ? "You are not a member of that team" : "teamId is required: you are in several teams" }, { status: 400 });
+        }
+        teamId = chosen.id;
+      }
+    } else if (body.teamId) {
+      if (!(await getTeamById(body.teamId))) return NextResponse.json({ error: "Team not found" }, { status: 400 });
+      teamId = body.teamId;
+    }
+
     // Always get machineId from server
     const machineId = await getConsistentMachineId();
-    const apiKey = await createApiKey(name, machineId, { ownerUserId: principal?.userId || null });
+    const apiKey = await createApiKey(name, machineId, { ownerUserId: principal?.userId || null, teamId });
 
     return NextResponse.json({
       key: apiKey.key,
       name: apiKey.name,
       id: apiKey.id,
       machineId: apiKey.machineId,
+      teamId: apiKey.teamId,
     }, { status: 201 });
   } catch (error) {
     console.log("Error creating key:", error);

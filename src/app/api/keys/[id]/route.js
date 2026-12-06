@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { deleteApiKey, getApiKeyById, updateApiKey } from "@/lib/localDb";
+import { deleteApiKey, getApiKeyById, updateApiKey, getTeamById, isMember } from "@/lib/localDb";
 import { validateKeyAccessInput } from "@/shared/utils/keyAccess.js";
 import { userScope } from "@/lib/auth/principal";
 
@@ -33,7 +33,7 @@ export async function PUT(request, { params }) {
   try {
     const { id } = await params;
     const body = await request.json();
-    const { isActive, access, ownerUserId } = body;
+    const { isActive, access, ownerUserId, teamId } = body;
 
     const { scope, key: existing } = await loadVisibleKey(request, id);
     if (!existing) {
@@ -41,8 +41,12 @@ export async function PUT(request, { params }) {
     }
 
     const updateData = {};
+    // A person who was taken out of the team cannot switch the team's key back on.
+    if (scope && isActive === true && existing.teamId && !(await isMember(existing.teamId, scope.userId))) {
+      return NextResponse.json({ error: "You are no longer a member of this key's team" }, { status: 403 });
+    }
     if (isActive !== undefined) updateData.isActive = isActive;
-    if (access !== undefined || ownerUserId !== undefined) {
+    if (access !== undefined || ownerUserId !== undefined || teamId !== undefined) {
       if (scope) return NextResponse.json({ error: "Administrator access required" }, { status: 403 });
     }
     if (access !== undefined) {
@@ -51,6 +55,10 @@ export async function PUT(request, { params }) {
       updateData.access = checked.value;
     }
     if (ownerUserId !== undefined) updateData.ownerUserId = ownerUserId || null;
+    if (teamId !== undefined) {
+      if (teamId && !(await getTeamById(teamId))) return NextResponse.json({ error: "Team not found" }, { status: 400 });
+      updateData.teamId = teamId || null;
+    }
 
     const updated = await updateApiKey(id, updateData);
 
