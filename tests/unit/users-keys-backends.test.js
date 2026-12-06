@@ -184,8 +184,15 @@ describe.each(backends)("users and keys on $name", ({ name }) => {
     const patched = await (await userRoute.PATCH(req("t-boss", { method: "PATCH", body: { role: "admin" } }), p)).json();
     expect(patched.user).toMatchObject({ role: "admin", roleLocked: true });
     expect((await userRoute.PATCH(req("t-boss", { method: "PATCH", body: { role: "root" } }), p)).status).toBe(400);
+    const bobKey = (await db.getApiKeys({ ownerUserId: bob.id }))[0];
+    expect(await db.validateApiKey(bobKey.key)).toBe(true);
     await userRoute.PATCH(req("t-boss", { method: "PATCH", body: { role: null, disabled: true } }), p);
     expect(await repo.getUserById(bob.id)).toMatchObject({ roleLocked: false, disabled: true });
+    // The keys of a disabled person stop working; they work again when the person is enabled.
+    expect(await db.validateApiKey(bobKey.key)).toBe(false);
+    await userRoute.PATCH(req("t-boss", { method: "PATCH", body: { disabled: false } }), p);
+    expect(await db.validateApiKey(bobKey.key)).toBe(true);
+    await userRoute.PATCH(req("t-boss", { method: "PATCH", body: { disabled: true } }), p);
     expect((await userRoute.GET(req("t-boss"), { params: Promise.resolve({ id: "nope" }) })).status).toBe(404);
     const detail = await (await userRoute.GET(req("t-boss"), { params: Promise.resolve({ id: alice.id }) })).json();
     expect(detail.keys).toHaveLength(1);
