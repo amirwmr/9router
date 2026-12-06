@@ -64,6 +64,26 @@ docker run -d \
   decolua/9router:latest
 ```
 
+## Optional Prometheus metrics
+
+Off by default. Enable the scrape endpoint with a bearer token (without a token only
+loopback clients can read it, which a published container port is not):
+
+```bash
+docker run -d \
+  -p 20128:20128 \
+  -v "$HOME/.9router:/app/data" \
+  -e DATA_DIR=/app/data \
+  -e METRICS_ENABLED=true \
+  -e METRICS_TOKEN=change-me \
+  --name 9router \
+  decolua/9router:latest
+
+curl -H "Authorization: Bearer change-me" http://localhost:20128/api/metrics
+```
+
+Prometheus scrape config, metric list and label cardinality: [docs/METRICS.md](docs/METRICS.md).
+
 ## Optional Headroom sidecar
 
 The 9Router image does not bundle Python or Headroom. To use Headroom in Docker, run it as a separate service and point 9Router at that proxy:
