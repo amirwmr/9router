@@ -14,6 +14,7 @@ function rowToKey(row) {
     createdAt: row.createdAt,
     access: keyAccessFromColumns(row.accessRestricted, row.accessAllow),
     ownerUserId: row.ownerUserId || null,
+    disabledByAdmin: row.disabledByAdmin === 1 || row.disabledByAdmin === true,
   };
 }
 
@@ -73,8 +74,8 @@ export async function updateApiKey(id, data) {
     const merged = { ...rowToKey(row), ...data };
     const cols = keyAccessToColumns(merged.access);
     await db.run(
-      `UPDATE apiKeys SET key = ?, name = ?, machineId = ?, isActive = ?, accessRestricted = ?, accessAllow = ?, ownerUserId = ? WHERE id = ?`,
-      [merged.key, merged.name, merged.machineId, merged.isActive ? 1 : 0, cols.accessRestricted, cols.accessAllow, merged.ownerUserId || null, id]
+      `UPDATE apiKeys SET key = ?, name = ?, machineId = ?, isActive = ?, accessRestricted = ?, accessAllow = ?, ownerUserId = ?, disabledByAdmin = ? WHERE id = ?`,
+      [merged.key, merged.name, merged.machineId, merged.isActive ? 1 : 0, cols.accessRestricted, cols.accessAllow, merged.ownerUserId || null, merged.disabledByAdmin ? 1 : 0, id]
     );
     result = rowToKey(await db.get(`SELECT * FROM apiKeys WHERE id = ?`, [id]));
   });
