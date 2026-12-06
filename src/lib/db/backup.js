@@ -10,6 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { BACKUPS_DIR, ensureDirs } from "./paths.js";
 import { timestampSlug, getAppVersion } from "./version.js";
+import { eachSerial } from "./helpers/serial.js";
 
 const KEEP_BACKUPS = 3;
 
@@ -49,14 +50,12 @@ export async function backupDbLite(adapter, destDir, destName = "data.sqlite") {
       .all(`SELECT name, sql FROM main.sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'`))
       .filter((t) => !excluded.has(t.name));
 
-    await adapter.transaction(async () => {
-      for (const t of tables) {
-        // Recreate table structure in backup DB, then copy rows.
-        const createSql = t.sql.replace(/CREATE TABLE\s+/i, "CREATE TABLE bak.");
-        await adapter.exec(createSql);
-        await adapter.exec(`INSERT INTO bak.${t.name} SELECT * FROM main.${t.name}`);
-      }
-    });
+    await adapter.transaction(() => eachSerial(tables, async (t) => {
+      // Recreate table structure in backup DB, then copy rows.
+      const createSql = t.sql.replace(/CREATE TABLE\s+/i, "CREATE TABLE bak.");
+      await adapter.exec(createSql);
+      await adapter.exec(`INSERT INTO bak.${t.name} SELECT * FROM main.${t.name}`);
+    }));
   } finally {
     try { await adapter.exec("DETACH DATABASE bak"); } catch {}
   }

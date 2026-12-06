@@ -26,8 +26,19 @@ export function wrapSqliteAsync(sync) {
   let openTx = null; // promise that settles when the running top-level transaction ends
   let spCounter = 0;
 
-  async function waitForOpenTx() {
-    while (openTx && !txContext.getStore()) await openTx;
+  // A statement from outside the running transaction waits for it to end (and for the next
+  // one, if another started meanwhile); statements inside it never wait.
+  function waitForOpenTx() {
+    return openTx && !txContext.getStore() ? openTx.then(waitForOpenTx) : undefined;
+  }
+
+  // Take the single transaction slot: resolves to the function that gives it back. The check and
+  // the claim happen in the same tick, so two waiters can never both own it.
+  function acquireTx() {
+    if (openTx) return openTx.then(acquireTx);
+    let release;
+    openTx = new Promise((resolve) => { release = resolve; });
+    return Promise.resolve(release);
   }
 
   const adapter = {
@@ -54,11 +65,7 @@ export function wrapSqliteAsync(sync) {
 
     async transaction(fn) {
       const nested = !!txContext.getStore();
-      let release = null;
-      if (!nested) {
-        while (openTx) await openTx;
-        openTx = new Promise((resolve) => { release = resolve; });
-      }
+      const release = nested ? null : await acquireTx();
       const sp = `sp_${++spCounter}`;
       try {
         sync.exec(`SAVEPOINT ${sp}`);

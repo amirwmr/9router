@@ -43,7 +43,7 @@ function mapRow(row) {
 }
 
 function intFromEnv(name, fallback) {
-  const n = parseInt(process.env[name] || "", 10);
+  const n = Number.parseInt(process.env[name] || "", 10);
   return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
@@ -58,7 +58,7 @@ function buildPoolConfig(url) {
     application_name: process.env.DATABASE_APPLICATION_NAME || "9router",
     types: {
       getTypeParser(oid, format) {
-        if (oid === INT8 || oid === NUMERIC) return (v) => Number(v);
+        if (oid === INT8 || oid === NUMERIC) return Number;
         return pg.types.getTypeParser(oid, format);
       },
     },

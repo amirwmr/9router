@@ -2,6 +2,7 @@
 import { getAdapter } from "./driver.js";
 import { stringifyJson, parseJson } from "./helpers/jsonCol.js";
 import { upsertSql } from "./helpers/upsert.js";
+import { eachSerial } from "./helpers/serial.js";
 import { keyAccessFromColumns, keyAccessToColumns, validateKeyAccessInput } from "@/shared/utils/keyAccess.js";
 import { KEY_ACCESS_UNRESTRICTED } from "@/shared/constants/keyAccess.js";
 
@@ -98,82 +99,85 @@ export async function exportDb() {
   return out;
 }
 
+const WIPE_STATEMENTS = [
+  `DELETE FROM settings`,
+  `DELETE FROM providerConnections`,
+  `DELETE FROM providerNodes`,
+  `DELETE FROM proxyPools`,
+  `DELETE FROM apiKeys`,
+  `DELETE FROM combos`,
+  `DELETE FROM kv WHERE scope IN ('modelAliases', 'customModels', 'mitmAlias', 'pricing')`,
+];
+
+const stamp = (v) => v || new Date().toISOString();
+const SETTINGS_UPSERT = `INSERT INTO settings(id, data) VALUES(1, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data`;
+const CONNECTION_UPSERT = upsertSql("providerConnections", ["id", "provider", "authType", "name", "email", "priority", "isActive", "data", "createdAt", "updatedAt"]);
+const NODE_UPSERT = upsertSql("providerNodes", ["id", "type", "name", "data", "createdAt", "updatedAt"]);
+const POOL_UPSERT = upsertSql("proxyPools", ["id", "isActive", "testStatus", "data", "createdAt", "updatedAt"]);
+const KEY_UPSERT = upsertSql("apiKeys", ["id", "key", "name", "machineId", "isActive", "createdAt", "accessRestricted", "accessAllow"]);
+const COMBO_UPSERT = upsertSql("combos", ["id", "name", "kind", "models", "createdAt", "updatedAt"]);
+
+function connectionRow(c) {
+  const { id, provider, authType, name, email, priority, isActive, createdAt, updatedAt, ...rest } = c;
+  return [CONNECTION_UPSERT, [id, provider, authType || "oauth", name || null, email || null, priority || null, isActive === false ? 0 : 1, stringifyJson(rest), stamp(createdAt), stamp(updatedAt)]];
+}
+
+function nodeRow(n) {
+  const { id, type, name, createdAt, updatedAt, ...rest } = n;
+  return [NODE_UPSERT, [id, type || null, name || null, stringifyJson(rest), stamp(createdAt), stamp(updatedAt)]];
+}
+
+function poolRow(p) {
+  const { id, isActive, testStatus, createdAt, updatedAt, ...rest } = p;
+  return [POOL_UPSERT, [id, isActive === false ? 0 : 1, testStatus || "unknown", stringifyJson(rest), stamp(createdAt), stamp(updatedAt)]];
+}
+
+function apiKeyRow(k) {
+  // Per-key access: a backup without `access` (older version) restores
+  // unrestricted, exactly as before; a malformed `access` is refused.
+  let access = KEY_ACCESS_UNRESTRICTED;
+  if (k.access !== undefined) {
+    const checked = validateKeyAccessInput(k.access);
+    if (!checked.ok) throw new Error(`apiKeys ${k.id}: ${checked.error}`);
+    access = checked.value;
+  }
+  const cols = keyAccessToColumns(access);
+  return [KEY_UPSERT, [k.id, k.key, k.name || null, k.machineId || null, k.isActive === false ? 0 : 1, stamp(k.createdAt), cols.accessRestricted, cols.accessAllow]];
+}
+
+function comboRow(c) {
+  return [COMBO_UPSERT, [c.id, c.name, c.kind || null, stringifyJson(c.models || []), stamp(c.createdAt), stamp(c.updatedAt)]];
+}
+
+const kvRow = (scope, key, value) => [KV_UPSERT, [scope, key, stringifyJson(value)]];
+
+/** Every statement an import runs after the wipe, validated up front (a bad payload throws before anything is written). */
+function planImport(payload) {
+  const plan = [];
+  if (payload.settings) plan.push([SETTINGS_UPSERT, [stringifyJson(payload.settings)]]);
+  plan.push(...(payload.providerConnections || []).map(connectionRow));
+  plan.push(...(payload.providerNodes || []).map(nodeRow));
+  plan.push(...(payload.proxyPools || []).map(poolRow));
+  plan.push(...(payload.apiKeys || []).map(apiKeyRow));
+  plan.push(...(payload.combos || []).map(comboRow));
+  plan.push(...Object.entries(payload.modelAliases || {}).map(([a, m]) => kvRow("modelAliases", a, m)));
+  plan.push(...(payload.customModels || []).map((m) => kvRow("customModels", `${m.providerAlias}|${m.id}|${m.type || "llm"}`, m)));
+  plan.push(...Object.entries(payload.mitmAlias || {}).map(([tool, mappings]) => kvRow("mitmAlias", tool, mappings || {})));
+  plan.push(...Object.entries(payload.pricing || {}).map(([provider, models]) => kvRow("pricing", provider, models || {})));
+  return plan;
+}
+
 export async function importDb(payload) {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     throw new Error("Invalid database payload");
   }
+  const plan = planImport(payload);
   const db = await getAdapter();
 
+  // One transaction: wipe all tables (keep _meta), then the rows, in order.
   await db.transaction(async () => {
-    // Wipe all tables (keep _meta)
-    await db.run(`DELETE FROM settings`);
-    await db.run(`DELETE FROM providerConnections`);
-    await db.run(`DELETE FROM providerNodes`);
-    await db.run(`DELETE FROM proxyPools`);
-    await db.run(`DELETE FROM apiKeys`);
-    await db.run(`DELETE FROM combos`);
-    await db.run(`DELETE FROM kv WHERE scope IN ('modelAliases', 'customModels', 'mitmAlias', 'pricing')`);
-
-    // Settings
-    if (payload.settings) {
-      await db.run(`INSERT INTO settings(id, data) VALUES(1, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data`, [stringifyJson(payload.settings)]);
-    }
-
-    for (const c of payload.providerConnections || []) {
-      const { id, provider, authType, name, email, priority, isActive, createdAt, updatedAt, ...rest } = c;
-      await db.run(
-        upsertSql("providerConnections", ["id", "provider", "authType", "name", "email", "priority", "isActive", "data", "createdAt", "updatedAt"]),
-        [id, provider, authType || "oauth", name || null, email || null, priority || null, isActive === false ? 0 : 1, stringifyJson(rest), createdAt || new Date().toISOString(), updatedAt || new Date().toISOString()]
-      );
-    }
-    for (const n of payload.providerNodes || []) {
-      const { id, type, name, createdAt, updatedAt, ...rest } = n;
-      await db.run(
-        upsertSql("providerNodes", ["id", "type", "name", "data", "createdAt", "updatedAt"]),
-        [id, type || null, name || null, stringifyJson(rest), createdAt || new Date().toISOString(), updatedAt || new Date().toISOString()]
-      );
-    }
-    for (const p of payload.proxyPools || []) {
-      const { id, isActive, testStatus, createdAt, updatedAt, ...rest } = p;
-      await db.run(
-        upsertSql("proxyPools", ["id", "isActive", "testStatus", "data", "createdAt", "updatedAt"]),
-        [id, isActive === false ? 0 : 1, testStatus || "unknown", stringifyJson(rest), createdAt || new Date().toISOString(), updatedAt || new Date().toISOString()]
-      );
-    }
-    for (const k of payload.apiKeys || []) {
-      // Per-key access: a backup without `access` (older version) restores
-      // unrestricted, exactly as before; a malformed `access` is refused.
-      let access = KEY_ACCESS_UNRESTRICTED;
-      if (k.access !== undefined) {
-        const checked = validateKeyAccessInput(k.access);
-        if (!checked.ok) throw new Error(`apiKeys ${k.id}: ${checked.error}`);
-        access = checked.value;
-      }
-      const cols = keyAccessToColumns(access);
-      await db.run(
-        upsertSql("apiKeys", ["id", "key", "name", "machineId", "isActive", "createdAt", "accessRestricted", "accessAllow"]),
-        [k.id, k.key, k.name || null, k.machineId || null, k.isActive === false ? 0 : 1, k.createdAt || new Date().toISOString(), cols.accessRestricted, cols.accessAllow]
-      );
-    }
-    for (const c of payload.combos || []) {
-      await db.run(
-        upsertSql("combos", ["id", "name", "kind", "models", "createdAt", "updatedAt"]),
-        [c.id, c.name, c.kind || null, stringifyJson(c.models || []), c.createdAt || new Date().toISOString(), c.updatedAt || new Date().toISOString()]
-      );
-    }
-    for (const [a, m] of Object.entries(payload.modelAliases || {})) {
-      await db.run(KV_UPSERT, ["modelAliases", a, stringifyJson(m)]);
-    }
-    for (const m of payload.customModels || []) {
-      const k = `${m.providerAlias}|${m.id}|${m.type || "llm"}`;
-      await db.run(KV_UPSERT, ["customModels", k, stringifyJson(m)]);
-    }
-    for (const [tool, mappings] of Object.entries(payload.mitmAlias || {})) {
-      await db.run(KV_UPSERT, ["mitmAlias", tool, stringifyJson(mappings || {})]);
-    }
-    for (const [provider, models] of Object.entries(payload.pricing || {})) {
-      await db.run(KV_UPSERT, ["pricing", provider, stringifyJson(models || {})]);
-    }
+    await eachSerial(WIPE_STATEMENTS, (sql) => db.run(sql));
+    await eachSerial(plan, ([sql, params]) => db.run(sql, params));
   });
 
   return await exportDb();

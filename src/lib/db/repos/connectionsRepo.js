@@ -1,5 +1,6 @@
 import { v4 as uuidv4 } from "uuid";
 import { getAdapter } from "../driver.js";
+import { eachSerial } from "../helpers/serial.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
 
 const OPTIONAL_FIELDS = [
@@ -124,12 +125,8 @@ async function reorderInTx(db, providerId) {
     if (pDiff !== 0) return pDiff;
     return new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0);
   });
-  for (const [i, c] of list.entries()) {
-    const want = i + 1;
-    if ((c.priority || 0) !== want) {
-      await db.run(`UPDATE providerConnections SET priority = ? WHERE id = ?`, [want, c.id]);
-    }
-  }
+  const moves = list.map((c, i) => ({ id: c.id, want: i + 1, has: c.priority || 0 })).filter((m) => m.has !== m.want);
+  await eachSerial(moves, (m) => db.run(`UPDATE providerConnections SET priority = ? WHERE id = ?`, [m.want, m.id]));
 }
 
 // Locks one connection (advisory lock by id) and re-reads it. FOR UPDATE additionally
@@ -139,6 +136,84 @@ async function readConnectionLocked(db, id) {
   await db.lock(`providerConnections:${id}`);
   const suffix = db.dialect === "postgres" ? " FOR UPDATE" : "";
   return db.get(`SELECT * FROM providerConnections WHERE id = ?${suffix}`, [id]);
+}
+
+// An existing OAuth row of the same account as an incoming login, or undefined.
+function sameOauthAccount(c, data) {
+  if (c.authType !== "oauth" || c.email !== data.email) return false;
+  const incomingUsername = data.providerSpecificData?.username;
+  const incomingWs = data.providerSpecificData?.chatgptAccountId;
+  const existingWs = c.providerSpecificData?.chatgptAccountId;
+
+  // Codex/OpenAI can issue multiple OAuth grants for the same email.
+  // Refresh tokens are rotated single-use; collapsing a new login onto an
+  // existing bare-email row overwrites the first account's token pair and
+  // makes it look "invalid" after adding a second account. Only update an
+  // existing Codex row when both rows expose the same ChatGPT account ID.
+  if (data.provider === "codex") return !!incomingWs && !!existingWs && incomingWs === existingWs;
+
+  // Workspace providers use workspace ID when both sides have it; one side only is a different account.
+  if (incomingWs || existingWs) return !!incomingWs && !!existingWs && incomingWs === existingWs;
+
+  // Non-workspace providers: match on (email + username) so cross-IdP
+  // accounts don't overwrite each other. Require username on both sides
+  // — if only one side has it, treat as a distinct identity rather than
+  // collapsing onto the bare-email fallback (which would re-introduce
+  // the cross-IdP overwrite).
+  const existingUsername = c.providerSpecificData?.username;
+  if (incomingUsername && existingUsername) return incomingUsername === existingUsername;
+  return !incomingUsername && !existingUsername;
+}
+
+// access_token: never dedup — user manages duplicates manually
+function findExistingConnection(all, data) {
+  if (data.authType === "oauth" && data.email) return all.find((c) => sameOauthAccount(c, data));
+  if (data.authType === "apikey" && data.name) return all.find((c) => c.authType === "apikey" && c.name === data.name);
+  return undefined;
+}
+
+function needsDerivedName(data) {
+  return data.authType === "oauth" || data.authType === "access_token";
+}
+
+// MAX(priority)+1 in SQL rather than a reduce over the loaded pool: the
+// apikey path no longer has the whole pool in memory, and the aggregate
+// is served by the index instead of a row scan. #4311
+async function nextPriority(db, provider) {
+  const maxRow = await db.get(`SELECT MAX(priority) AS m FROM providerConnections WHERE provider = ?`, [provider]);
+  return (maxRow?.m || 0) + 1;
+}
+
+function nameConflictError(existing, data) {
+  const err = new Error(
+    `A connection named "${existing.name}" already exists for provider "${data.provider}". ` +
+    `Pass allowOverwrite: true to replace it.`
+  );
+  err.code = "PROVIDER_NAME_CONFLICT";
+  err.existingId = existing.id;
+  err.existingName = existing.name;
+  return err;
+}
+
+function buildNewConnection(data, name, priority, now) {
+  const conn = {
+    id: uuidv4(),
+    provider: data.provider,
+    authType: data.authType || "oauth",
+    name,
+    priority,
+    isActive: data.isActive === undefined ? true : data.isActive,
+    createdAt: now,
+    updatedAt: now,
+  };
+  for (const f of OPTIONAL_FIELDS) {
+    if (data[f] !== undefined && data[f] !== null) conn[f] = data[f];
+  }
+  if (data.providerSpecificData && Object.keys(data.providerSpecificData).length > 0) {
+    conn.providerSpecificData = data.providerSpecificData;
+  }
+  if (data.email !== undefined) conn.email = data.email;
+  return conn;
 }
 
 export async function createProviderConnection(data) {
@@ -164,43 +239,7 @@ export async function createProviderConnection(data) {
       ? (await db.get(`SELECT COUNT(*) AS n FROM providerConnections WHERE provider = ?`, [data.provider]))?.n ?? all.length
       : all.length;
 
-    let existing = null;
-    if (data.authType === "oauth" && data.email) {
-      const incomingUsername = data.providerSpecificData?.username;
-      const incomingWs = data.providerSpecificData?.chatgptAccountId;
-      existing = all.find(c => {
-        if (c.authType !== "oauth" || c.email !== data.email) return false;
-
-        // Codex/OpenAI can issue multiple OAuth grants for the same email.
-        // Refresh tokens are rotated single-use; collapsing a new login onto an
-        // existing bare-email row overwrites the first account's token pair and
-        // makes it look "invalid" after adding a second account. Only update an
-        // existing Codex row when both rows expose the same ChatGPT account ID.
-        if (data.provider === "codex") {
-          const existingWs = c.providerSpecificData?.chatgptAccountId;
-          return !!incomingWs && !!existingWs && incomingWs === existingWs;
-        }
-
-        // Workspace providers use workspace ID when both sides have it
-        const existingWs = c.providerSpecificData?.chatgptAccountId;
-        if (incomingWs && existingWs) return incomingWs === existingWs;
-        if (incomingWs && !existingWs) return false;
-        if (!incomingWs && existingWs) return false;
-        // Non-workspace providers: match on (email + username) so cross-IdP
-        // accounts don't overwrite each other. Require username on both sides
-        // — if only one side has it, treat as a distinct identity rather than
-        // collapsing onto the bare-email fallback (which would re-introduce
-        // the cross-IdP overwrite).
-        const existingUsername = c.providerSpecificData?.username;
-        if (incomingUsername && existingUsername) {
-          return incomingUsername === existingUsername;
-        }
-        if (incomingUsername || existingUsername) return false;
-        return true;
-      });
-    } else if (data.authType === "apikey" && data.name) {
-      existing = all.find(c => c.authType === "apikey" && c.name === data.name);
-    }
+    const existing = findExistingConnection(all, data);
     // access_token: never dedup — user manages duplicates manually
 
     if (existing) {
@@ -209,16 +248,7 @@ export async function createProviderConnection(data) {
       // destroyed existing pool entries with no 409 and no warning. Callers that
       // genuinely mean "update this one" pass allowOverwrite; everyone else gets
       // a typed error naming the row that would have been replaced. #4311
-      if (data.allowOverwrite === false) {
-        const err = new Error(
-          `A connection named "${existing.name}" already exists for provider "${data.provider}". ` +
-          `Pass allowOverwrite: true to replace it.`
-        );
-        err.code = "PROVIDER_NAME_CONFLICT";
-        err.existingId = existing.id;
-        err.existingName = existing.name;
-        throw err;
-      }
+      if (data.allowOverwrite === false) throw nameConflictError(existing, data);
       const fresh = await readConnectionLocked(db, existing.id);
       const base = fresh ? rowToConn(fresh) : existing;
       const normalized = resetHealthStateOnActivation(base, data);
@@ -228,36 +258,10 @@ export async function createProviderConnection(data) {
       return;
     }
 
-    let connectionName = data.name || null;
-    if (!connectionName && (data.authType === "oauth" || data.authType === "access_token")) {
-      connectionName = deriveConnectionName(data, data.email || `Account ${poolSize + 1}`);
-    }
-    let connectionPriority = data.priority;
-    if (!connectionPriority) {
-      // MAX(priority)+1 in SQL rather than a reduce over the loaded pool: the
-      // apikey path no longer has the whole pool in memory, and the aggregate
-      // is served by the index instead of a row scan. #4311
-      const maxRow = await db.get(`SELECT MAX(priority) AS m FROM providerConnections WHERE provider = ?`, [data.provider]);
-      connectionPriority = (maxRow?.m || 0) + 1;
-    }
+    const connectionName = data.name || (needsDerivedName(data) ? deriveConnectionName(data, data.email || `Account ${poolSize + 1}`) : null);
+    const connectionPriority = data.priority || await nextPriority(db, data.provider);
 
-    const conn = {
-      id: uuidv4(),
-      provider: data.provider,
-      authType: data.authType || "oauth",
-      name: connectionName,
-      priority: connectionPriority,
-      isActive: data.isActive !== undefined ? data.isActive : true,
-      createdAt: now,
-      updatedAt: now,
-    };
-    for (const f of OPTIONAL_FIELDS) {
-      if (data[f] !== undefined && data[f] !== null) conn[f] = data[f];
-    }
-    if (data.providerSpecificData && Object.keys(data.providerSpecificData).length > 0) {
-      conn.providerSpecificData = data.providerSpecificData;
-    }
-    if (data.email !== undefined) conn.email = data.email;
+    const conn = buildNewConnection(data, connectionName, connectionPriority, now);
 
     await upsert(db, conn);
     // No reorderInTx here. `conn.priority` is already MAX(priority)+1, so the
@@ -336,8 +340,7 @@ export async function cleanupProviderConnections() {
   // whole row, so it must not overwrite a token refresh that landed in between, and it
   // must not hold one lock per connection for the duration of a large pool.
   const ids = (await db.all(`SELECT id FROM providerConnections`)).map((r) => r.id);
-  for (const id of ids) {
-    await db.transaction(async () => {
+  await eachSerial(ids, (id) => db.transaction(async () => {
       const row = await readConnectionLocked(db, id);
       if (!row) return;
       const conn = rowToConn(row);
@@ -353,7 +356,6 @@ export async function cleanupProviderConnections() {
         dirty = true;
       }
       if (dirty) await upsert(db, conn);
-    });
-  }
+    }));
   return cleaned;
 }

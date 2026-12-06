@@ -5,8 +5,9 @@ function primaryKeyColumns(table) {
   const def = TABLES[table];
   if (!def) throw new Error(`[DB] unknown table ${table}`);
   if (def.primaryKey) {
-    const m = def.primaryKey.match(/\(([^)]+)\)/);
-    if (m) return m[1].split(",").map((c) => c.trim());
+    const open = def.primaryKey.indexOf("(");
+    const close = def.primaryKey.indexOf(")", open);
+    if (open !== -1 && close > open + 1) return def.primaryKey.slice(open + 1, close).split(",").map((c) => c.trim());
   }
   const pk = Object.entries(def.columns).find(([, v]) => /PRIMARY KEY/i.test(v));
   if (!pk) throw new Error(`[DB] table ${table} has no primary key`);
