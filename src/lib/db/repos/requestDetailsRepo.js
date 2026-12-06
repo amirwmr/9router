@@ -211,6 +211,11 @@ const queue = createLogQueue({
   onEvent: emit,
 });
 
+/** Persist everything queued now (shutdown, tests). */
+export function flushRequestLogs() {
+  return queue.flush();
+}
+
 export function getRequestLogStats() {
   return { ...queue.stats(), bodyFailed: extraStats.bodyFailed, bodyStore: bodyStoreKind(), retentionDays: getRetentionDays() };
 }
