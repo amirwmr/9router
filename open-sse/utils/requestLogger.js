@@ -1,4 +1,4 @@
-import { redactHeaders } from "./redact.js";
+import { redactHeaders, redactDeep, redactString, redactUrl } from "./redact.js";
 
 // Check if running in Node.js environment (has fs module)
 const isNode = typeof process !== "undefined" && process.versions?.node && typeof window === "undefined";
@@ -80,6 +80,14 @@ function maskSensitiveHeaders(headers) {
   return redactHeaders(headers);
 }
 
+// The debug files get the same treatment as the stored request log: credentials in headers,
+// bodies, URLs (Gemini `?key=`), response headers (set-cookie), error text and streamed chunks
+// are replaced before they reach the disk. REQUEST_LOG_FILES_RAW=true keeps everything.
+const rawFiles = () => process.env.REQUEST_LOG_FILES_RAW === "true";
+const scrub = (value) => (rawFiles() ? value : redactDeep(value));
+const scrubText = (text) => (rawFiles() || typeof text !== "string" ? text : redactString(text));
+const scrubUrl = (url) => (rawFiles() ? url : redactUrl(url));
+
 // No-op logger when logging is disabled
 function createNoOpLogger() {
   return {
@@ -120,9 +128,9 @@ export async function createRequestLogger(sourceFormat, targetFormat, model) {
     logClientRawRequest(endpoint, body, headers = {}) {
       writeJsonFile(sessionPath, "1_req_client.json", {
         timestamp: new Date().toISOString(),
-        endpoint,
+        endpoint: scrubUrl(endpoint),
         headers: maskSensitiveHeaders(headers),
-        body
+        body: scrub(body)
       });
     },
     
@@ -131,7 +139,7 @@ export async function createRequestLogger(sourceFormat, targetFormat, model) {
       writeJsonFile(sessionPath, "2_req_source.json", {
         timestamp: new Date().toISOString(),
         headers: maskSensitiveHeaders(headers),
-        body
+        body: scrub(body)
       });
     },
     
@@ -139,7 +147,7 @@ export async function createRequestLogger(sourceFormat, targetFormat, model) {
     logOpenAIRequest(body) {
       writeJsonFile(sessionPath, "3_req_openai.json", {
         timestamp: new Date().toISOString(),
-        body
+        body: scrub(body)
       });
     },
     
@@ -147,9 +155,9 @@ export async function createRequestLogger(sourceFormat, targetFormat, model) {
     logTargetRequest(url, headers, body) {
       writeJsonFile(sessionPath, "4_req_target.json", {
         timestamp: new Date().toISOString(),
-        url,
+        url: scrubUrl(url),
         headers: maskSensitiveHeaders(headers),
-        body
+        body: scrub(body)
       });
     },
     
@@ -160,8 +168,8 @@ export async function createRequestLogger(sourceFormat, targetFormat, model) {
         timestamp: new Date().toISOString(),
         status,
         statusText,
-        headers: headers ? (typeof headers.entries === "function" ? Object.fromEntries(headers.entries()) : headers) : {},
-        body
+        headers: headers ? maskSensitiveHeaders(typeof headers.entries === "function" ? Object.fromEntries(headers.entries()) : headers) : {},
+        body: scrub(body)
       });
     },
     
@@ -170,7 +178,7 @@ export async function createRequestLogger(sourceFormat, targetFormat, model) {
       if (!fs || !sessionPath) return;
       try {
         const filePath = path.join(sessionPath, "5_res_provider.txt");
-        fs.appendFileSync(filePath, chunk);
+        fs.appendFileSync(filePath, scrubText(chunk));
       } catch (err) {
         // Ignore append errors
       }
@@ -181,7 +189,7 @@ export async function createRequestLogger(sourceFormat, targetFormat, model) {
       if (!fs || !sessionPath) return;
       try {
         const filePath = path.join(sessionPath, "6_res_openai.txt");
-        fs.appendFileSync(filePath, chunk);
+        fs.appendFileSync(filePath, scrubText(chunk));
       } catch (err) {
         // Ignore append errors
       }
@@ -191,7 +199,7 @@ export async function createRequestLogger(sourceFormat, targetFormat, model) {
     logConvertedResponse(body) {
       writeJsonFile(sessionPath, "7_res_client.json", {
         timestamp: new Date().toISOString(),
-        body
+        body: scrub(body)
       });
     },
     
@@ -200,7 +208,7 @@ export async function createRequestLogger(sourceFormat, targetFormat, model) {
       if (!fs || !sessionPath) return;
       try {
         const filePath = path.join(sessionPath, "7_res_client.txt");
-        fs.appendFileSync(filePath, chunk);
+        fs.appendFileSync(filePath, scrubText(chunk));
       } catch (err) {
         // Ignore append errors
       }
@@ -210,9 +218,9 @@ export async function createRequestLogger(sourceFormat, targetFormat, model) {
     logError(error, requestBody = null) {
       writeJsonFile(sessionPath, "6_error.json", {
         timestamp: new Date().toISOString(),
-        error: error?.message || String(error),
-        stack: error?.stack,
-        requestBody
+        error: scrubText(error?.message || String(error)),
+        stack: scrubText(error?.stack),
+        requestBody: scrub(requestBody)
       });
     }
   };
@@ -237,10 +245,10 @@ export function logError(provider, { error, url, model, requestBody }) {
       type: "error",
       provider,
       model,
-      url,
-      error: error?.message || String(error),
-      stack: error?.stack,
-      requestBody
+      url: scrubUrl(url),
+      error: scrubText(error?.message || String(error)),
+      stack: scrubText(error?.stack),
+      requestBody: scrub(requestBody)
     };
     
     fs.appendFileSync(logPath, JSON.stringify(logEntry) + "\n");
