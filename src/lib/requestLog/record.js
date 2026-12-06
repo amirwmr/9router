@@ -57,7 +57,11 @@ export function buildLogRecord(detail, { key = null, maxBodyBytes, previewChars 
   }
 
   // Client request headers (user agent, anthropic-beta, ...) with credentials removed.
-  if (d.requestHeaders) bodies.requestHeaders = redactHeaders(d.requestHeaders);
+  // The proxy's own peer/CLI tokens are access grants, not client data: dropped, not shown.
+  if (d.requestHeaders) {
+    const own = Object.fromEntries(Object.entries(d.requestHeaders).filter(([k]) => !/^x-9r-.*token$/i.test(k)));
+    bodies.requestHeaders = redactHeaders(own);
+  }
 
   const meta = {
     id: d.id,
