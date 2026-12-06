@@ -50,7 +50,8 @@ describe.each(backends)("quotas on $name", ({ name }) => {
     enforce = await import("@/lib/quota/enforce.js");
     ({ onNotify } = await import("@/lib/notify/events.js"));
     adapter = await (await import("@/lib/db/driver.js")).getAdapter();
-    ({ handleChat } = await import("@/sse/handlers/chat.js"));
+    const { withRequestContext } = await import("@/sse/services/requestContext.js");
+    handleChat = withRequestContext((await import("@/sse/handlers/chat.js")).handleChat);
     await db.updateSettings({ requireApiKey: false, comboStrategy: "fallback" });
     await db.createProviderConnection({ provider: "openai", authType: "apikey", name: "acct", apiKey: "sk-up", isActive: true });
     events = [];
