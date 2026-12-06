@@ -30,6 +30,12 @@ export function limitsFromRow(row, { withExpiry = false } = {}) {
   return out;
 }
 
+// Only token budgets need counters after a request; rpm and concurrency are admitted
+// before dispatch with their own counters and leases.
+export function hasTokenLimit(limits) {
+  return !!limits && (limits.dailyTokens != null || limits.monthlyTokens != null || limits.totalTokens != null);
+}
+
 export function hasAnyLimit(limits) {
   return !!limits && Object.keys(LIMIT_COLUMNS).some((k) => limits[k] != null);
 }
