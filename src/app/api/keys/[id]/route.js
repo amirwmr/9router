@@ -1,12 +1,23 @@
 import { NextResponse } from "next/server";
 import { deleteApiKey, getApiKeyById, updateApiKey } from "@/lib/localDb";
 import { validateKeyAccessInput } from "@/shared/utils/keyAccess.js";
+import { userScope } from "@/lib/auth/principal";
+
+// A person who is not an administrator reaches only their own keys; to them a key
+// owned by somebody else does not exist.
+async function loadVisibleKey(request, id) {
+  const key = await getApiKeyById(id);
+  if (!key) return { scope: null, key: null };
+  const scope = await userScope(request);
+  if (scope && key.ownerUserId !== scope.userId) return { scope, key: null };
+  return { scope, key };
+}
 
 // GET /api/keys/[id] - Get single key
 export async function GET(request, { params }) {
   try {
     const { id } = await params;
-    const key = await getApiKeyById(id);
+    const { key } = await loadVisibleKey(request, id);
     if (!key) {
       return NextResponse.json({ error: "Key not found" }, { status: 404 });
     }
@@ -17,25 +28,29 @@ export async function GET(request, { params }) {
   }
 }
 
-// PUT /api/keys/[id] - Update key
+// PUT /api/keys/[id] - Update key (users: switch their own key on/off; admins: also the allow-list and the owner)
 export async function PUT(request, { params }) {
   try {
     const { id } = await params;
     const body = await request.json();
-    const { isActive, access } = body;
+    const { isActive, access, ownerUserId } = body;
 
-    const existing = await getApiKeyById(id);
+    const { scope, key: existing } = await loadVisibleKey(request, id);
     if (!existing) {
       return NextResponse.json({ error: "Key not found" }, { status: 404 });
     }
 
     const updateData = {};
     if (isActive !== undefined) updateData.isActive = isActive;
+    if (access !== undefined || ownerUserId !== undefined) {
+      if (scope) return NextResponse.json({ error: "Administrator access required" }, { status: 403 });
+    }
     if (access !== undefined) {
       const checked = validateKeyAccessInput(access);
       if (!checked.ok) return NextResponse.json({ error: checked.error }, { status: 400 });
       updateData.access = checked.value;
     }
+    if (ownerUserId !== undefined) updateData.ownerUserId = ownerUserId || null;
 
     const updated = await updateApiKey(id, updateData);
 
@@ -50,6 +65,10 @@ export async function PUT(request, { params }) {
 export async function DELETE(request, { params }) {
   try {
     const { id } = await params;
+    const { key } = await loadVisibleKey(request, id);
+    if (!key) {
+      return NextResponse.json({ error: "Key not found" }, { status: 404 });
+    }
 
     const deleted = await deleteApiKey(id);
     if (!deleted) {
