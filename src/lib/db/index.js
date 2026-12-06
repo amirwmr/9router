@@ -44,6 +44,13 @@ export {
   getUserById, getUserBySubject, listUsers, countUsers, upsertSsoUser, updateUser,
 } from "./repos/usersRepo.js";
 
+// Teams
+export {
+  listTeams, countTeams, getTeamById, createTeam, updateTeam, deleteTeam,
+  listMembers, getTeamsOfUser, isMember, addMember, removeMember, syncIdpMemberships,
+  assignConnection, listTeamConnections,
+} from "./repos/teamsRepo.js";
+
 // Combos
 export {
   getCombos, getComboById, getComboByName,

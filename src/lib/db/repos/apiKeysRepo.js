@@ -15,15 +15,18 @@ function rowToKey(row) {
     access: keyAccessFromColumns(row.accessRestricted, row.accessAllow),
     ownerUserId: row.ownerUserId || null,
     disabledByAdmin: row.disabledByAdmin === 1 || row.disabledByAdmin === true,
+    teamId: row.teamId || null,
   };
 }
 
-/** All keys, or only those owned by `ownerUserId` when given. */
-export async function getApiKeys({ ownerUserId } = {}) {
+/** All keys, or only those owned by `ownerUserId` / belonging to `teamId` when given. */
+export async function getApiKeys({ ownerUserId, teamId } = {}) {
   const db = await getAdapter();
-  const rows = ownerUserId
-    ? await db.all(`SELECT * FROM apiKeys WHERE ownerUserId = ? ORDER BY createdAt ASC`, [ownerUserId])
-    : await db.all(`SELECT * FROM apiKeys ORDER BY createdAt ASC`);
+  const where = [];
+  const params = [];
+  if (ownerUserId) { where.push("ownerUserId = ?"); params.push(ownerUserId); }
+  if (teamId) { where.push("teamId = ?"); params.push(teamId); }
+  const rows = await db.all(`SELECT * FROM apiKeys${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY createdAt ASC`, params);
   return rows.map(rowToKey);
 }
 
@@ -41,7 +44,7 @@ export async function getApiKeyByKey(key) {
   return rowToKey(row);
 }
 
-export async function createApiKey(name, machineId, { ownerUserId = null } = {}) {
+export async function createApiKey(name, machineId, { ownerUserId = null, teamId = null } = {}) {
   if (!machineId) throw new Error("machineId is required");
   const db = await getAdapter();
   const { generateApiKeyWithMachine } = await import("@/shared/utils/apiKey");
@@ -55,11 +58,12 @@ export async function createApiKey(name, machineId, { ownerUserId = null } = {})
     createdAt: new Date().toISOString(),
     access: { restricted: false, allow: [] },
     ownerUserId,
+    teamId,
   };
   const cols = keyAccessToColumns(KEY_ACCESS_UNRESTRICTED);
   await db.run(
-    `INSERT INTO apiKeys(id, key, name, machineId, isActive, createdAt, accessRestricted, accessAllow, ownerUserId) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [apiKey.id, apiKey.key, apiKey.name, apiKey.machineId, 1, apiKey.createdAt, cols.accessRestricted, cols.accessAllow, ownerUserId]
+    `INSERT INTO apiKeys(id, key, name, machineId, isActive, createdAt, accessRestricted, accessAllow, ownerUserId, teamId) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [apiKey.id, apiKey.key, apiKey.name, apiKey.machineId, 1, apiKey.createdAt, cols.accessRestricted, cols.accessAllow, ownerUserId, teamId]
   );
   return apiKey;
 }
@@ -74,8 +78,8 @@ export async function updateApiKey(id, data) {
     const merged = { ...rowToKey(row), ...data };
     const cols = keyAccessToColumns(merged.access);
     await db.run(
-      `UPDATE apiKeys SET key = ?, name = ?, machineId = ?, isActive = ?, accessRestricted = ?, accessAllow = ?, ownerUserId = ?, disabledByAdmin = ? WHERE id = ?`,
-      [merged.key, merged.name, merged.machineId, merged.isActive ? 1 : 0, cols.accessRestricted, cols.accessAllow, merged.ownerUserId || null, merged.disabledByAdmin ? 1 : 0, id]
+      `UPDATE apiKeys SET key = ?, name = ?, machineId = ?, isActive = ?, accessRestricted = ?, accessAllow = ?, ownerUserId = ?, teamId = ?, disabledByAdmin = ? WHERE id = ?`,
+      [merged.key, merged.name, merged.machineId, merged.isActive ? 1 : 0, cols.accessRestricted, cols.accessAllow, merged.ownerUserId || null, merged.teamId || null, merged.disabledByAdmin ? 1 : 0, id]
     );
     result = rowToKey(await db.get(`SELECT * FROM apiKeys WHERE id = ?`, [id]));
   });
@@ -137,10 +141,10 @@ export async function getKeyStringsOf(ownerUserId) {
   return rows.flatMap((r) => [r.key, ...parseRetired(r.retiredKeys)]);
 }
 
-/** Who a presented key belongs to: { keyId, userId } or null for an unknown/legacy key. */
+/** Who a presented key belongs to: { keyId, userId, teamId } or null for an unknown key. */
 export async function resolveKeyIdentity(key) {
   if (!key) return null;
   const db = await getAdapter();
-  const row = await db.get(`SELECT id, ownerUserId FROM apiKeys WHERE key = ?`, [key]);
-  return row ? { keyId: row.id, userId: row.ownerUserId || null } : null;
+  const row = await db.get(`SELECT id, ownerUserId, teamId FROM apiKeys WHERE key = ?`, [key]);
+  return row ? { keyId: row.id, userId: row.ownerUserId || null, teamId: row.teamId || null } : null;
 }
