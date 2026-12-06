@@ -105,6 +105,7 @@ When a team has no account for the provider in the request: HTTP 403 `Your team 
 
 ## Not covered
 
+* Membership and key revocation from an IdP group happen **at the person's next dashboard sign-in** (and a failed groups lookup keeps what is stored, it never removes anyone). A person removed from the group or offboarded at the IdP keeps working API keys until then; to cut access at once an administrator removes them from the team or disables them on the Users page.
 * `/v1/models` lists models by key access (allow-list), not by which accounts a team has.
 * Interactive provider logins add connections as unassigned; assign them afterwards.
 * Budgets per team: see the quota feature (`MULTI_USER.md` is extended there).
