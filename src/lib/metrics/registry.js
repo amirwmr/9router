@@ -88,6 +88,12 @@ function build() {
       labelNames: ["limit", "scope"],
       registers: reg,
     }),
+    requestLogs: new client.Counter({
+      name: "ninerouter_request_logs_total",
+      help: "Request log records by outcome: written, dropped (queue full), failed (database write failed), body_failed (body store write failed). Only with request logging on.",
+      labelNames: ["result"],
+      registers: reg,
+    }),
     saverBytes: new client.Counter({
       name: "ninerouter_token_saver_saved_bytes_total",
       help: "Request bytes removed by a token saver (rtk).",

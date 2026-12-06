@@ -74,6 +74,22 @@ async function resolveKeyLabels(apiKey) {
   return labels;
 }
 
+// The request log reports what it did (written, dropped, failed) to observers; count it.
+// Registered per module instance (route bundles do not share modules), on first use.
+let logObserverStarted = false;
+const LOG_RESULTS = { written: "written", dropped: "dropped", failed: "failed", bodyFailed: "body_failed" };
+function ensureLogObserver() {
+  if (logObserverStarted) return;
+  logObserverStarted = true;
+  import("@/lib/requestDetailsDb.js").then((mod) => {
+    mod.registerRequestLogObserver((event, n = 1) => {
+      const result = LOG_RESULTS[event];
+      if (!result) return;
+      try { getMetrics().requestLogs.inc({ result }, n); } catch { /* ignore */ }
+    });
+  }).catch(() => { logObserverStarted = false; });
+}
+
 const NOOP = Object.freeze({
   streamOpen() {}, streamClosed() {}, firstToken() {}, finish() {}, finishFromLog() {}, recordSaver() {},
 });
@@ -85,6 +101,7 @@ export function startRequest({ endpoint, provider, model, apiKey = null } = {}) 
   if (!isMetricsEnabled()) return NOOP;
   let m;
   try { m = getMetrics(); } catch { return NOOP; }
+  ensureLogObserver();
   const startedAt = Date.now();
   const labels = {
     endpoint: normalizeEndpoint(endpoint),

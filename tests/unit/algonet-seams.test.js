@@ -214,6 +214,16 @@ describe("algonet seams", () => {
       expect(ok.status).toBe(200);
     });
 
+    it("counts what the request log wrote", async () => {
+      // the first request of the process registers the observer
+      metrics.startRequest({ endpoint: "/v1/messages", provider: "p", model: "m", apiKey: null }).finish({ status: 200 });
+      await new Promise((r) => setTimeout(r, 200));
+      const before = sample(await scrape(), "ninerouter_request_logs_total", { result: "written" });
+      await db.saveRequestDetail({ id: "metric-log", provider: "p", model: "m", status: "success", timestamp: new Date().toISOString(), tokens: {}, request: {}, response: {} });
+      await db.flushRequestLogs();
+      expect(sample(await scrape(), "ninerouter_request_logs_total", { result: "written" })).toBe(before + 1);
+    });
+
     it("requests carry a team label only with METRICS_KEY_LABELS=true", async () => {
       metrics.startRequest({ endpoint: "/v1/messages", provider: "p", model: "m", apiKey: t.kAlice.key }).finish({ status: 200, usage: { prompt_tokens: 2, completion_tokens: 3 } });
       await vi.waitFor(async () => { expect(sample(await scrape(), "ninerouter_requests_total", { key: "alice-key", team: "Team A" })).toBe(1); }, { timeout: 5000 });

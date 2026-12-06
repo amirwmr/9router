@@ -46,6 +46,7 @@ Docker: add `-e METRICS_ENABLED=true -e METRICS_TOKEN=...` to `docker run` (see 
 | `ninerouter_upstream_errors_total` | counter | `provider`, `kind` | `kind`: `rate_limited` (429), `auth` (401/403), `timeout` (408/504 or a timeout message), `other`. Client aborts and local translation failures are not counted. |
 | `ninerouter_rejected_requests_total` | counter | `endpoint`, `reason` | Requests refused before any upstream was called. `reason`: `auth` (missing, invalid or expired key), `key_access` (model not allowed for the key), `team` (the key's team has no account for the provider), `quota` (a key or team limit). |
 | `ninerouter_quota_rejections_total` | counter | `limit`, `scope` | The `quota` refusals by limit kind: `dailyTokens`, `monthlyTokens`, `totalTokens`, `rpm`, `maxConcurrent`; `scope` is `key` or `team`. |
+| `ninerouter_request_logs_total` | counter | `result` | Request log records: `written`, `dropped` (queue full), `failed` (database write), `body_failed` (body store write). Only moves with request logging on. |
 | `ninerouter_fallbacks_total` | counter | `type` | `account` (next account of the same provider) or `combo` (next model of a combo). |
 | `ninerouter_active_streams` | gauge | none | Streaming responses currently open. |
 | `ninerouter_provider_connections` | gauge | `provider`, `state` | Read at scrape time: `active`, `disabled`, `cooling_down` (rate limited until a future time). |
