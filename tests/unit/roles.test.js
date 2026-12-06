@@ -11,7 +11,7 @@ describe("admin rules", () => {
     expect(parseList(" Alice, bob@x.io ,,")).toEqual(["alice", "bob@x.io"]);
     expect(parseList(["A", "b"])).toEqual(["a", "b"]);
     const rules = getAdminRules({ adminUsers: "carol", adminGroups: ["ops"], groupsClaim: "roles" }, { ADMIN_USERS: "alice", ADMIN_GROUPS: "Admins" });
-    expect(rules).toEqual({ users: ["alice", "carol"], groups: ["admins", "ops"], claim: "roles" });
+    expect(rules).toEqual({ users: ["alice", "carol"], groups: ["admins", "ops"], matchUsername: true, claim: "roles" });
     expect(getAdminRules({}, {}).claim).toBe("groups");
     expect(getAdminRules({}, { OIDC_GROUPS_CLAIM: "memberOf" }).claim).toBe("memberOf");
   });
@@ -19,10 +19,29 @@ describe("admin rules", () => {
   it("matches by username, email or group (with or without the leading slash)", () => {
     const rules = { users: ["alice"], groups: ["admins"], claim: "groups" };
     expect(matchesAdminRules(alice, rules)).toBe(true);
-    expect(matchesAdminRules({ email: "ALICE@example.com" }, { users: ["alice@example.com"], groups: [] })).toBe(true);
+    expect(matchesAdminRules({ email: "ALICE@example.com", emailVerified: true }, { users: ["alice@example.com"], groups: [] })).toBe(true);
     expect(matchesAdminRules({ username: "dave", groups: ["/admins"] }, rules)).toBe(true);
     expect(matchesAdminRules({ username: "dave", groups: ["/eng/admins"] }, rules)).toBe(false);
     expect(matchesAdminRules({ username: "dave", groups: [] }, rules)).toBe(false);
+  });
+
+  it("an e-mail address that the provider did not verify never matches a rule", () => {
+    const rules = { users: ["alice@example.com"], groups: [], matchUsername: true };
+    expect(matchesAdminRules({ username: "mallory", email: "alice@example.com", emailVerified: false }, rules)).toBe(false);
+    expect(matchesAdminRules({ username: "mallory", email: "alice@example.com" }, rules)).toBe(false);
+    expect(matchesAdminRules({ username: "mallory", email: "alice@example.com", emailVerified: true }, rules)).toBe(true);
+  });
+
+  it("the login name can be left out of matching", () => {
+    expect(getAdminRules({}, { ADMIN_MATCH_USERNAME: "false" }).matchUsername).toBe(false);
+    expect(matchesAdminRules({ username: "alice" }, { users: ["alice"], groups: [], matchUsername: false })).toBe(false);
+  });
+
+  it("a group is matched whole: a name with a space or a deeper path is not the admin group", () => {
+    const rules = { users: [], groups: ["admins"], matchUsername: true };
+    expect(matchesAdminRules({ username: "d", groups: readGroupsClaim({ groups: "Not Admins" }) }, rules)).toBe(false);
+    expect(matchesAdminRules({ username: "d", groups: readGroupsClaim({ groups: "Not Admins, admins" }) }, rules)).toBe(true);
+    expect(matchesAdminRules({ username: "d", groups: ["/a/b/admins"] }, rules)).toBe(false);
   });
 
   it("legacy mode: with no rule anywhere every SSO person is an administrator", () => {
@@ -44,6 +63,7 @@ describe("admin rules", () => {
   it("reads a groups claim given as an array or a string", () => {
     expect(readGroupsClaim({ groups: ["a", "b"] })).toEqual(["a", "b"]);
     expect(readGroupsClaim({ roles: "a, b" }, "roles")).toEqual(["a", "b"]);
+    expect(readGroupsClaim({ groups: "Not Admins" })).toEqual(["Not Admins"]);
     expect(readGroupsClaim({}, "groups")).toEqual([]);
   });
 });
@@ -54,7 +74,18 @@ describe("identity from the provider", () => {
       { sub: "kc-1", preferred_username: "alice", email: "alice@example.com", name: "Alice A", memberOf: ["/team/a"] },
       { groupsClaim: "memberOf" }, {}
     );
-    expect(id).toEqual({ provider: "oidc", subject: "kc-1", username: "alice", email: "alice@example.com", name: "Alice A", groups: ["/team/a"] });
+    expect(id).toEqual({ provider: "oidc", subject: "kc-1", username: "alice", email: "alice@example.com", emailVerified: false, name: "Alice A", groups: ["/team/a"] });
+  });
+
+  it("only a verified address is flagged and used as login name; unknown groups stay unknown", () => {
+    const unverified = identityFromOidc({ sub: "s1", email: "boss@corp.com", email_verified: false }, {}, {});
+    expect(unverified.emailVerified).toBe(false);
+    expect(unverified.username).toBe("s1");
+    const verified = identityFromOidc({ sub: "s2", email: "boss@corp.com", email_verified: true }, {}, {});
+    expect(verified.emailVerified).toBe(true);
+    expect(verified.username).toBe("boss@corp.com");
+    expect(identityFromOidc({ sub: "s3", email: "x@y.z", email_verified: "true" }, {}, {}).emailVerified).toBe(true);
+    expect(identityFromOidc({ sub: "s4" }, {}, {}, { groupsKnown: false }).groups).toBeNull();
   });
 
   it("maps a SAML profile, NameID as subject and a configurable groups attribute", () => {
