@@ -100,11 +100,14 @@ export function createS3Client(cfg) {
   }
 
   // Call `fn` again after a short, growing pause while the failure is a retryable S3 one.
-  function withRetry(fn, attempts = 3, i = 0) {
-    return Promise.resolve().then(fn).catch((e) => {
+  async function withRetry(fn, attempts = 3, i = 0) {
+    try {
+      return await fn();
+    } catch (e) {
       if (!(e instanceof S3Error) || !e.retryable || i >= attempts - 1) throw e;
-      return sleep(100 * 2 ** i).then(() => withRetry(fn, attempts, i + 1));
-    });
+    }
+    await sleep(100 * 2 ** i);
+    return withRetry(fn, attempts, i + 1);
   }
 
   return {

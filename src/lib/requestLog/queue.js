@@ -16,7 +16,7 @@ function nodeBytes(v, seen, push) {
   if (seen.has(v)) return 0;
   seen.add(v);
   if (typeof v.byteLength === "number") return v.byteLength;
-  if (Array.isArray(v)) { v.forEach(push); return 16; }
+  if (Array.isArray(v)) { v.forEach((item) => push(item)); return 16; }
   const keys = Object.keys(v);
   keys.forEach((k) => push(v[k]));
   return 16 + keys.reduce((n, k) => n + k.length, 0);
