@@ -1387,6 +1387,8 @@ The script creates the schema, refuses a database that already holds data, copie
 
 Contributors: see [docs/DATABASE.md](docs/DATABASE.md) for the storage layer and how to write SQL that runs on both backends.
 
+**Several instances.** With PostgreSQL, 9Router can run as several replicas behind a load balancer: token refresh is serialised across instances, background jobs run on one elected leader, caches are invalidated across instances, and `GET /api/health/ready` reports database reachability for readiness probes. See [docs/MULTI_INSTANCE.md](docs/MULTI_INSTANCE.md) for the checklist and the audit of per-instance state.
+
 </details>
 
 ---
