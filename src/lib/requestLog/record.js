@@ -76,7 +76,7 @@ export function buildLogRecord(detail, { key = null, maxBodyBytes, previewChars 
     userAgent: str(d.userAgent, 300),
     latency: { ttft: intOrNull(latency.ttft) ?? 0, total: intOrNull(latency.total) ?? 0 },
     tokens: tokens.canonical,
-    finishReason: str(d.finishReason, 100),
+    finishReason: str(d.finishReason ?? d.response?.finish_reason, 100),
     pxpipe: d.pxpipe || undefined,
     interim: d.interim ? true : undefined,
   };

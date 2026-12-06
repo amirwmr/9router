@@ -10,13 +10,25 @@
  * @returns {{ role: "admin" | "user", userId: string | null }}
  */
 export async function resolveLogViewer(/* request */) {
+  // With "require login" switched off anyone who can reach the dashboard is
+  // anonymous: they still see log metadata, as before, but never prompts and answers.
+  try {
+    const { getSettings } = await import("@/lib/localDb");
+    const settings = await getSettings();
+    if (settings?.requireLogin === false) return { role: "anonymous", userId: null };
+  } catch { /* settings unreadable: fall through to the strict default below */ }
   // SEAM: read the signed-in user from the dashboard session here once users exist.
   return { role: "admin", userId: null };
 }
 
+/** Bodies (prompts, answers) are only shown to a signed-in viewer. */
+export function canViewBodies(viewer) {
+  return Boolean(viewer && (viewer.role === "admin" || viewer.role === "user"));
+}
+
 /** Filter fragment for getRequestDetails({ scope }) or null for "everything". */
 export function logScopeFor(viewer) {
-  if (!viewer || viewer.role === "admin") return null;
+  if (!viewer || viewer.role === "admin" || viewer.role === "anonymous") return null;
   // A user without an id matches nothing.
   return viewer.userId ? { ownerUserId: String(viewer.userId) } : { apiKeyIds: [] };
 }
@@ -24,6 +36,6 @@ export function logScopeFor(viewer) {
 /** Access check for one log (detail, export). `log` carries ownerUserId / apiKeyId. */
 export function canViewLog(viewer, log) {
   if (!viewer) return false;
-  if (viewer.role === "admin") return true;
+  if (viewer.role === "admin" || viewer.role === "anonymous") return true;
   return Boolean(viewer.userId && log && log.ownerUserId && String(log.ownerUserId) === String(viewer.userId));
 }
