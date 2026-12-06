@@ -37,7 +37,7 @@ export function logScopeFor(viewer) {
 export function canViewLog(viewer, log) {
   if (!viewer) return false;
   if (viewer.role === "admin" || viewer.role === "anonymous") return true;
-  return Boolean(viewer.userId && log && log.ownerUserId && String(log.ownerUserId) === String(viewer.userId));
+  return Boolean(viewer.userId && log?.ownerUserId && String(log.ownerUserId) === String(viewer.userId));
 }
 
 // What an anonymous viewer (login switched off) may read: model, tokens, latency, status.
