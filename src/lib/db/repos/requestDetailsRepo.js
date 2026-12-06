@@ -1,7 +1,7 @@
 import { getAdapter } from "../driver.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
 import { subscribe } from "../../cluster/events.js";
-import { createLogQueue } from "../../requestLog/queue.js";
+import { createLogQueue, approxBytes } from "../../requestLog/queue.js";
 import { buildLogRecord } from "../../requestLog/record.js";
 import { bodyStoreKind, putBodies, getBodies } from "../../requestLog/bodyStore.js";
 import { getQueueLimits, getRetentionDays, shouldScrubValues } from "../../requestLog/config.js";
@@ -214,6 +214,8 @@ async function processBatch(items) {
 
 const queue = createLogQueue({
   maxItems: () => getQueueLimits().maxItems,
+  maxBytes: () => getQueueLimits().maxQueueBytes,
+  sizeOf: approxBytes,
   batchSize: () => cachedConfig?.batchSize || DEFAULT_BATCH_SIZE,
   flushIntervalMs: () => cachedConfig?.flushIntervalMs || DEFAULT_FLUSH_INTERVAL_MS,
   process: processBatch,
@@ -251,8 +253,20 @@ const LIST_COLUMNS = `id, timestamp, provider, model, requestedModel, connection
 
 const likeEscape = (s) => String(s).replace(/[!%_]/g, (c) => `!${c}`);
 
+// Fields of the original (pre-columns) row format that carry prompts, answers and headers.
+const LEGACY_BODY_FIELDS = ["request", "providerRequest", "providerResponse", "response", "requestHeaders", "responseHeaders", "headers", "messages", "input", "output"];
+
 function summaryFromRow(row) {
-  if (row.legacy !== null && row.legacy !== undefined) return parseJson(row.legacy, {});
+  if (row.legacy !== null && row.legacy !== undefined) {
+    // Rows written before the metadata columns existed keep everything in one JSON blob,
+    // prompts and answers included. A list is metadata only, whoever asks: blank every body
+    // field (the detail route, with its access check, is the only way to read them).
+    const legacy = parseJson(row.legacy, {}) || {};
+    for (const field of LEGACY_BODY_FIELDS) {
+      if (legacy[field] !== undefined) legacy[field] = { redacted: true };
+    }
+    return legacy;
+  }
   return {
     id: row.id,
     timestamp: row.timestamp,
@@ -350,13 +364,13 @@ export async function getDistinctProviders() {
  * One log with its bodies. Bodies kept in an object store are fetched now; if that
  * fails the metadata is still returned with `bodyError` set.
  */
-export async function getRequestDetailById(id) {
+export async function getRequestDetailById(id, { bodies = true } = {}) {
   const db = await getAdapter();
   const row = await db.get(`SELECT data, bodyStore, bodyKey, apiKeyId, ownerUserId FROM requestDetails WHERE id = ?`, [id]);
   if (!row) return null;
   const detail = parseJson(row.data, null);
   if (!detail) return detail;
-  if (row.bodyStore === "s3") {
+  if (row.bodyStore === "s3" && bodies) {
     if (!row.bodyKey) {
       if (!detail.bodyError) detail.bodyPending = true;
     } else {
