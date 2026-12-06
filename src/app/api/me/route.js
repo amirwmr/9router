@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
-import { getApiKeys, getSettings } from "@/lib/localDb";
+import { getApiKeys, getSettings, getTeamsOfUser, listTeamConnections, listMembers } from "@/lib/localDb";
 import { resolvePrincipal } from "@/lib/auth/principal";
-import { getUserUsage } from "@/lib/db/repos/userUsageRepo.js";
+import { getUserUsage, getTeamUsage } from "@/lib/db/repos/userUsageRepo.js";
 
 export const dynamic = "force-dynamic";
 
@@ -15,7 +15,21 @@ export async function GET(request) {
     : null;
   const keys = principal.userId ? await getApiKeys({ ownerUserId: principal.userId }) : [];
   const usage = principal.userId ? await getUserUsage(principal.userId, { days: 30 }) : null;
+  // The person's teams and what each team has used. Other teams are not visible, and
+  // neither are the individual members' numbers.
+  const teams = [];
+  if (principal.userId) {
+    for (const t of await getTeamsOfUser(principal.userId)) {
+      const usage = await getTeamUsage(t.id, { days: 30 });
+      delete usage.byUser;
+      const connections = (await listTeamConnections(t.id)).filter((c) => c.isActive);
+      const byProvider = {};
+      for (const c of connections) byProvider[c.provider] = (byProvider[c.provider] || 0) + 1;
+      teams.push({ id: t.id, name: t.name, description: t.description, memberCount: (await listMembers(t.id)).length, providers: byProvider, usage });
+    }
+  }
   return NextResponse.json({
+    teams,
     role: principal.role,
     roleSource: principal.roleSource || null,
     user,
