@@ -12,6 +12,18 @@ function fmt(n) {
   return Number(n || 0).toLocaleString();
 }
 
+// "1,200 of 5,000 tokens used today" for each limit that is set.
+function quotaLines(q) {
+  if (!q) return [];
+  const lines = [];
+  for (const [k, label] of [["dailyTokens", "today"], ["monthlyTokens", "this month"], ["totalTokens", "in total"]]) {
+    if (q[k]?.limit != null) lines.push(`${fmt(q[k].used)} of ${fmt(q[k].limit)} tokens used ${label} (${fmt(q[k].remaining)} left)`);
+  }
+  if (q.rpm != null) lines.push(`${q.rpm} requests per minute`);
+  if (q.maxConcurrent != null) lines.push(`${q.maxConcurrent} streams at the same time`);
+  return lines;
+}
+
 export default function MyPage() {
   const [me, setMe] = useState(null);
   const [error, setError] = useState("");
@@ -89,6 +101,7 @@ export default function MyPage() {
         <Card key={t.id} title={`Team ${t.name}`} subtitle={t.description || `${t.memberCount} member(s)`}>
           <div className="text-sm text-text-muted">
             Accounts: {Object.keys(t.providers).length ? Object.entries(t.providers).map(([p, n]) => `${n} × ${p}`).join(", ") : "none assigned yet"}.
+            {quotaLines(t.quota).length > 0 && <> Team budget: {quotaLines(t.quota).join(" · ")}.</>}
             {" "}Team usage, last 30 days: {fmt(t.usage.totals.requests)} requests, {fmt(t.usage.totals.promptTokens)} input / {fmt(t.usage.totals.completionTokens)} output tokens.
           </div>
         </Card>
@@ -114,6 +127,9 @@ export default function MyPage() {
                 <code className="text-xs text-text-muted font-mono">{maskKey(k.key)}</code>
               </div>
               {k.teamId && <span className="text-xs text-text-muted">{me.teams.find((t) => t.id === k.teamId)?.name || "team"}</span>}
+              {quotaLines(k.quota).length > 0 && (
+                <div className="basis-full text-[11px] text-text-muted">{quotaLines(k.quota).join(" · ")}{k.limits?.expiresAt ? ` · expires ${new Date(k.limits.expiresAt).toLocaleDateString()}` : ""}</div>
+              )}
               <Badge>{k.isActive ? "active" : "disabled"}</Badge>
               <Button size="xs" variant="outline" disabled={busy} onClick={() => toggle(k)}>{k.isActive ? "Disable" : "Enable"}</Button>
               <Button size="xs" variant="outline" disabled={busy} onClick={() => rotate(k.id)}>Rotate</Button>

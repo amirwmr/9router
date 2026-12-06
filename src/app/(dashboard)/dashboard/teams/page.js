@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { Card, Button, Input, Badge, Select } from "@/shared/components";
+import LimitsForm from "@/shared/components/LimitsForm";
 
 const fmt = (n) => Number(n || 0).toLocaleString();
 
@@ -132,6 +133,11 @@ export default function TeamsPage() {
               })}
               {connections.length === 0 && <p className="text-sm text-text-muted">No provider accounts yet.</p>}
             </div>
+          </Card>
+
+          <Card title={`${detail.team.name}: budget`} subtitle="Shared by every key of the team. Empty = no limit.">
+            <LimitsForm key={JSON.stringify(detail.team.limits)} limits={detail.team.limits} quota={detail.quota}
+              onSave={(limits) => guard(async () => { await api(`/api/teams/${detail.team.id}`, json("PATCH", { limits })); await refresh(); })} />
           </Card>
 
           <Card title={`${detail.team.name}: usage (30 days)`}>
