@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getApiKeys, getSettings, getTeamsOfUser, listTeamConnections, listMembers } from "@/lib/localDb";
 import { resolvePrincipal } from "@/lib/auth/principal";
+import { keyForCaller } from "@/lib/auth/keyView";
 import { getUserUsage, getTeamUsage } from "@/lib/db/repos/userUsageRepo.js";
 import { getQuotaStatus } from "@/lib/db/repos/quotaRepo.js";
 
@@ -17,7 +18,7 @@ export async function GET(request) {
   const rawKeys = principal.userId ? await getApiKeys({ ownerUserId: principal.userId }) : [];
   // Each key with what is left of its limits.
   const keys = [];
-  for (const k of rawKeys) keys.push({ ...k, quota: await getQuotaStatus("key", k.id, k.limits) });
+  for (const k of rawKeys) keys.push({ ...keyForCaller(k, principal), quota: await getQuotaStatus("key", k.id, k.limits) });
   const usage = principal.userId ? await getUserUsage(principal.userId, { days: 30 }) : null;
   // The person's teams and what each team has used. Other teams are not visible, and
   // neither are the individual members' numbers.
