@@ -701,6 +701,22 @@ Seamless translation between formats:
 > Think of it as a "savings tracker" showing how much you're saving by using free models or
 > routing through 9Router!
 
+### 📈 Prometheus Metrics
+
+- Opt-in `GET /api/metrics` (`METRICS_ENABLED=true`, guarded by `METRICS_TOKEN`)
+- Requests, latency, time-to-first-byte, tokens (incl. cache), upstream errors, fallbacks, active streams, provider connection states, token-saver savings, Node.js process metrics
+- Bounded label cardinality; API keys, prompts and emails are never labels
+
+```yaml
+scrape_configs:
+  - job_name: 9router
+    metrics_path: /api/metrics
+    authorization: { type: Bearer, credentials_file: /etc/prometheus/9router.token }
+    static_configs: [{ targets: ["9router:20128"] }]
+```
+
+Full metric list and cardinality notes: [docs/METRICS.md](docs/METRICS.md).
+
 ### 🌐 Deploy Anywhere
 
 - 💻 **Localhost** - Default, works offline
@@ -1344,6 +1360,7 @@ docker pull decolua/9router:latest   # update to latest
 | `REQUIRE_API_KEY`                                    | `false`                                  | Enforce Bearer API key on `/v1/*` routes (recommended for internet-exposed deploys) |
 | `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` | empty                                    | Optional outbound proxy for upstream provider calls                                 |
 | `SEARXNG_URL`                                        | `http://localhost:8888/search`           | Endpoint for the built-in unauthenticated SearXNG web-search provider               |
+| `METRICS_ENABLED`, `METRICS_TOKEN`, `METRICS_KEY_LABELS` | unset                              | Prometheus endpoint `GET /api/metrics`, off by default; bearer token; optional per-key label (see [docs/METRICS.md](docs/METRICS.md)) |
 
 Notes:
 
