@@ -153,18 +153,18 @@ const kvRow = (scope, key, value) => [KV_UPSERT, [scope, key, stringifyJson(valu
 
 /** Every statement an import runs after the wipe, validated up front (a bad payload throws before anything is written). */
 function planImport(payload) {
-  const plan = [];
-  if (payload.settings) plan.push([SETTINGS_UPSERT, [stringifyJson(payload.settings)]]);
-  plan.push(...(payload.providerConnections || []).map(connectionRow));
-  plan.push(...(payload.providerNodes || []).map(nodeRow));
-  plan.push(...(payload.proxyPools || []).map(poolRow));
-  plan.push(...(payload.apiKeys || []).map(apiKeyRow));
-  plan.push(...(payload.combos || []).map(comboRow));
-  plan.push(...Object.entries(payload.modelAliases || {}).map(([a, m]) => kvRow("modelAliases", a, m)));
-  plan.push(...(payload.customModels || []).map((m) => kvRow("customModels", `${m.providerAlias}|${m.id}|${m.type || "llm"}`, m)));
-  plan.push(...Object.entries(payload.mitmAlias || {}).map(([tool, mappings]) => kvRow("mitmAlias", tool, mappings || {})));
-  plan.push(...Object.entries(payload.pricing || {}).map(([provider, models]) => kvRow("pricing", provider, models || {})));
-  return plan;
+  return [
+    ...(payload.settings ? [[SETTINGS_UPSERT, [stringifyJson(payload.settings)]]] : []),
+    ...(payload.providerConnections || []).map(connectionRow),
+    ...(payload.providerNodes || []).map(nodeRow),
+    ...(payload.proxyPools || []).map(poolRow),
+    ...(payload.apiKeys || []).map(apiKeyRow),
+    ...(payload.combos || []).map(comboRow),
+    ...Object.entries(payload.modelAliases || {}).map(([a, m]) => kvRow("modelAliases", a, m)),
+    ...(payload.customModels || []).map((m) => kvRow("customModels", `${m.providerAlias}|${m.id}|${m.type || "llm"}`, m)),
+    ...Object.entries(payload.mitmAlias || {}).map(([tool, mappings]) => kvRow("mitmAlias", tool, mappings || {})),
+    ...Object.entries(payload.pricing || {}).map(([provider, models]) => kvRow("pricing", provider, models || {})),
+  ];
 }
 
 export async function importDb(payload) {
