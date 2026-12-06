@@ -35,13 +35,19 @@ export {
 // API keys
 export {
   getApiKeys, getApiKeyById, getApiKeyByKey, createApiKey, updateApiKey, deleteApiKey, validateApiKey,
-  rotateApiKey, getKeyStringsOf, resolveKeyIdentity,
+  rotateApiKey, getKeyStringsOf, resolveKeyIdentity, claimExpiringKeys,
 } from "./repos/apiKeysRepo.js";
 
 // Users (OIDC/SAML sign-ins)
 export {
   getUserById, getUserBySubject, listUsers, countUsers, upsertSsoUser, updateUser,
 } from "./repos/usersRepo.js";
+
+// Key requests
+export {
+  createKeyRequest, getKeyRequest, listKeyRequests, countPendingKeyRequests, cancelKeyRequest,
+  approveKeyRequest, rejectKeyRequest, editKeyRequest, claimKeyRequest,
+} from "./repos/keyRequestsRepo.js";
 
 // Teams
 export {
