@@ -37,7 +37,7 @@ describe.each(backends)("request log store on $name", ({ name }) => {
     providerResponse: { content: [{ type: "text", text: "hi" }] },
     response: { content: "hi", thinking: null, finish_reason: "end_turn" },
     endpoint: "/v1/messages", requestedModel: "my-combo", clientIp: "10.1.2.3", userAgent: "claude-cli/2.0",
-    requestHeaders: { authorization: `Bearer ${SECRET_KEY}`, "user-agent": "claude-cli/2.0", "x-api-key": SECRET_KEY },
+    requestHeaders: { authorization: `Bearer ${SECRET_KEY}`, "user-agent": "claude-cli/2.0", "x-api-key": SECRET_KEY, "x-9r-peer-token": "peer-secret" },
     apiKey: SECRET_KEY,
     ...over,
   });
@@ -105,6 +105,7 @@ describe.each(backends)("request log store on $name", ({ name }) => {
       expect(full.providerRequest.headers["x-trace"]).toBe("t1");
       expect(full.requestHeaders["user-agent"]).toBe("claude-cli/2.0");
       expect(full.requestHeaders["x-api-key"]).toBe("[REDACTED]");
+      expect(full.requestHeaders["x-9r-peer-token"]).toBeUndefined();
       expect(full.apiKey).toBeUndefined();
     });
 
