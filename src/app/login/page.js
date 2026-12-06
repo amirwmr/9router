@@ -11,6 +11,7 @@ export default function LoginPage() {
   const [loading, setLoading] = useState(false);
   const [hasPassword, setHasPassword] = useState(null);
   const [authMode, setAuthMode] = useState("password");
+  const [passwordLoginBlocked, setPasswordLoginBlocked] = useState(false);
   const [ssoType, setSsoType] = useState("oidc");
   const [oidcConfigured, setOidcConfigured] = useState(false);
   const [oidcLoginLabel, setOidcLoginLabel] = useState("Sign in with OIDC");
@@ -46,6 +47,7 @@ export default function LoginPage() {
           }
           setHasPassword(!!data.hasPassword);
           setAuthMode(data.authMode || "password");
+          setPasswordLoginBlocked(data.passwordLoginBlocked === true);
           setSsoType(data.ssoType || "oidc");
           setOidcConfigured(data.oidcConfigured === true);
           setOidcLoginLabel(data.oidcLoginLabel || "Sign in with OIDC");
@@ -135,7 +137,10 @@ export default function LoginPage() {
   const oidcAvailable = isSsoEnabled && activeSsoType === "oidc" && oidcConfigured;
   const ssoAvailable = samlAvailable || oidcAvailable;
 
-  const passwordAvailable = authMode === "password" || authMode === "both" || !ssoAvailable;
+  // Break-glass administrator: with SSO as the only visible way in, the password form
+  // is reached through /login?password=1 (when the server allows it at all).
+  const breakGlassRequested = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("password") === "1";
+  const passwordAvailable = !passwordLoginBlocked && (authMode === "password" || authMode === "both" || !ssoAvailable || breakGlassRequested);
 
   // Show loading state while checking password
   if (hasPassword === null) {

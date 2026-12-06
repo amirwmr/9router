@@ -10,6 +10,9 @@ import {
   verifyOidcIdToken,
 } from "@/lib/auth/oidc";
 import { setDashboardAuthCookie } from "@/lib/auth/dashboardSession";
+import { getSettings } from "@/lib/localDb";
+import { identityFromOidc, provisionSsoUser } from "@/lib/auth/ssoUsers";
+import { getAdminRules } from "@/lib/auth/roles";
 
 function clearOidcCookies(cookieStore) {
   cookieStore.delete("oidc_state");
@@ -71,15 +74,36 @@ export async function GET(request) {
       nonce: storedNonce,
     });
 
+    // Groups are often only in the userinfo response, not in the id_token.
+    const settings = await getSettings();
+    let claims = payload;
+    const groupsClaim = getAdminRules(settings).claim;
+    if (payload[groupsClaim] === undefined && discovery.userinfo_endpoint && tokenData.access_token) {
+      try {
+        const res = await fetch(discovery.userinfo_endpoint, { headers: { Authorization: `Bearer ${tokenData.access_token}` }, cache: "no-store" });
+        if (res.ok) {
+          const info = await res.json();
+          // The id_token is the verified source: userinfo only fills what it lacks.
+          if (info?.sub === payload.sub) claims = { ...info, ...payload };
+        }
+      } catch { /* fail open: sign in without groups */ }
+    }
+    const provisioned = await provisionSsoUser(identityFromOidc(claims, settings), settings);
+    if (provisioned.disabled) {
+      clearOidcCookies(cookieStore);
+      return NextResponse.redirect(new URL("/login?error=account_disabled", getPublicOrigin(request)));
+    }
+
     clearOidcCookies(cookieStore);
     await setDashboardAuthCookie(cookieStore, request, {
       oidc: true,
+      userId: provisioned.user.id,
       oidcSub: payload.sub || null,
       oidcEmail: pickOidcEmail(payload) || null,
       oidcName: pickOidcDisplayName(payload),
     });
 
-    return NextResponse.redirect(new URL("/dashboard", getPublicOrigin(request)));
+    return NextResponse.redirect(new URL(provisioned.role === "admin" ? "/dashboard" : "/dashboard/my", getPublicOrigin(request)));
   } catch (error) {
     clearOidcCookies(cookieStore);
     return NextResponse.redirect(new URL(`/login?error=${encodeURIComponent(error.message || "oidc_callback_failed")}`, getPublicOrigin(request)));
