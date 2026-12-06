@@ -23,3 +23,11 @@ export function untilDone(step, attempts = Infinity, index = 0) {
 
 /** Resolve after `ms` milliseconds. */
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Call `fn(item)` for each item in turn and resolve to the first truthy result, without calling it
+ * for the rest; resolves to null when every call returned something falsy.
+ */
+export function firstResult(items, fn) {
+  return Array.from(items).reduce((chain, item) => chain.then((found) => found || fn(item)), Promise.resolve(null));
+}
