@@ -77,18 +77,26 @@ export async function GET(request) {
     // Groups are often only in the userinfo response, not in the id_token.
     const settings = await getSettings();
     let claims = payload;
+    let groupsKnown = true;
     const groupsClaim = getAdminRules(settings).claim;
     if (payload[groupsClaim] === undefined && discovery.userinfo_endpoint && tokenData.access_token) {
+      groupsKnown = false;
       try {
-        const res = await fetch(discovery.userinfo_endpoint, { headers: { Authorization: `Bearer ${tokenData.access_token}` }, cache: "no-store" });
+        const res = await fetch(discovery.userinfo_endpoint, {
+          headers: { Authorization: `Bearer ${tokenData.access_token}` },
+          cache: "no-store",
+          signal: AbortSignal.timeout(5000),
+        });
         if (res.ok) {
           const info = await res.json();
           // The id_token is the verified source: userinfo only fills what it lacks.
-          if (info?.sub === payload.sub) claims = { ...info, ...payload };
+          if (info?.sub === payload.sub) { claims = { ...info, ...payload }; groupsKnown = true; }
         }
-      } catch { /* fail open: sign in without groups */ }
+      } catch { /* sign in anyway; the stored groups are kept, see below */ }
     }
-    const provisioned = await provisionSsoUser(identityFromOidc(claims, settings), settings);
+    // A failed userinfo call is "groups unknown", not "no groups": the person signs in with
+    // the groups stored from their last sign-in instead of losing them.
+    const provisioned = await provisionSsoUser(identityFromOidc(claims, settings, process.env, { groupsKnown }), settings);
     if (provisioned.disabled) {
       clearOidcCookies(cookieStore);
       return NextResponse.redirect(new URL("/login?error=account_disabled", getPublicOrigin(request)));
