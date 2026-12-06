@@ -89,9 +89,15 @@ export async function deleteApiKey(id) {
 
 export async function validateApiKey(key) {
   const db = await getAdapter();
-  const row = await db.get(`SELECT isActive FROM apiKeys WHERE key = ?`, [key]);
+  // A key stops working with its owner: a disabled person's keys are dead too.
+  const row = await db.get(
+    `SELECT k.isActive AS active, u.disabled AS ownerDisabled
+       FROM apiKeys k LEFT JOIN users u ON u.id = k.ownerUserId WHERE k.key = ?`,
+    [key]
+  );
   if (!row) return false;
-  return row.isActive === 1 || row.isActive === true;
+  if (row.ownerDisabled === 1 || row.ownerDisabled === true) return false;
+  return row.active === 1 || row.active === true;
 }
 
 /**
