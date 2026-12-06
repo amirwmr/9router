@@ -44,7 +44,7 @@ export async function PATCH(request) {
     for (const key of PROTECTED_SETTING_KEYS) delete body[key];
 
     // Notification webhook: empty clears it, anything else must be an http(s) URL.
-    if (Object.prototype.hasOwnProperty.call(body, "notifyWebhookUrl")) {
+    if (Object.hasOwn(body, "notifyWebhookUrl")) {
       const url = String(body.notifyWebhookUrl || "").trim();
       if (url && !isValidWebhookUrl(url)) {
         return NextResponse.json({ error: "The notification webhook must be an http(s) URL" }, { status: 400 });

@@ -41,7 +41,7 @@ export async function createKeyRequest({ userId, teamId = null, name, purpose = 
     await db.lock("keyRequests");
     const n = await db.get(`SELECT COUNT(*) AS n FROM keyRequests WHERE userId = ? AND status = 'pending'`, [userId]);
     if (Number(n?.n || 0) >= MAX_PENDING_PER_USER) throw new Error(`You already have ${MAX_PENDING_PER_USER} requests waiting. Wait for a decision first.`);
-    const recent = await db.get(`SELECT COUNT(*) AS n FROM keyRequests WHERE userId = ? AND createdAt >= ?`, [userId, new Date(Date.now() - 3600_000).toISOString()]);
+    const recent = await db.get(`SELECT COUNT(*) AS n FROM keyRequests WHERE userId = ? AND createdAt >= ?`, [userId, new Date(Date.now() - 3_600_000).toISOString()]);
     if (Number(recent?.n || 0) >= MAX_CREATED_PER_HOUR) throw new Error("Too many key requests in the last hour. Try again later.");
     await db.run(
       `INSERT INTO keyRequests(id, userId, teamId, name, purpose, wanted, status, createdAt) VALUES(?, ?, ?, ?, ?, ?, 'pending', ?)`,
@@ -64,7 +64,8 @@ export async function listKeyRequests({ status, userId } = {}) {
   const params = [];
   if (status) { where.push("status = ?"); params.push(status); }
   if (userId) { where.push("userId = ?"); params.push(userId); }
-  const rows = await db.all(`SELECT * FROM keyRequests${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY createdAt DESC`, params);
+  const clause = where.length ? ` WHERE ${where.join(" AND ")}` : "";
+  const rows = await db.all(`SELECT * FROM keyRequests${clause} ORDER BY createdAt DESC`, params);
   return rows.map(rowToRequest);
 }
 
@@ -103,7 +104,7 @@ export async function approveKeyRequest(id, grant, { decidedBy, machineId, reaso
       name: grant?.name || req.name,
       teamId: grant && Object.hasOwn(grant, "teamId") ? grant.teamId || null : req.teamId,
       models: normalizeAllowList(grant?.models ?? req.wanted.models ?? []),
-      limits: { ...(req.wanted.limits || {}), ...(grant?.limits || {}) },
+      limits: { ...req.wanted.limits, ...grant?.limits },
       expiresAt: grant && Object.hasOwn(grant, "expiresAt") ? grant.expiresAt : req.wanted.expiresAt || null,
     };
     if (final.teamId && !(await getTeamById(final.teamId))) throw new Error("Team not found");
@@ -144,10 +145,10 @@ export async function editKeyRequest(id, patch) {
   await db.transaction(async () => {
     await db.lock("keyRequests");
     const req = rowToRequest(await db.get(`SELECT * FROM keyRequests WHERE id = ?`, [id]));
-    if (!req || req.status !== "pending") return;
+    if (req?.status !== "pending") return;
     const wanted = { ...req.wanted };
     if (patch.models !== undefined) wanted.models = normalizeAllowList(patch.models);
-    if (patch.limits !== undefined) wanted.limits = { ...(wanted.limits || {}), ...patch.limits };
+    if (patch.limits !== undefined) wanted.limits = { ...wanted.limits, ...patch.limits };
     if (patch.expiresAt !== undefined) wanted.expiresAt = patch.expiresAt || null;
     await db.run(`UPDATE keyRequests SET name = ?, teamId = ?, wanted = ? WHERE id = ?`,
       [patch.name || req.name, Object.hasOwn(patch, "teamId") ? patch.teamId || null : req.teamId, stringifyJson(wanted), id]);

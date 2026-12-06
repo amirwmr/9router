@@ -22,10 +22,13 @@ export function startNotifications() {
   registerLeaderJob("key-expiry-notice", {
     start() {
       const run = () => announceExpiringKeys().catch((e) => console.warn(`[Notify] expiry sweep failed: ${e.message}`));
-      run();
+      void run();
       timer = setInterval(run, SWEEP_MS);
       timer.unref?.();
     },
-    stop() { if (timer) clearInterval(timer); timer = null; },
+    stop() {
+      if (timer) clearInterval(timer);
+      timer = null;
+    },
   });
 }
