@@ -29,13 +29,15 @@ import { getProjectIdForConnection } from "open-sse/services/projectId.js";
 import { stripModelContextMarker } from "open-sse/utils/modelMarkers.js";
 import { getKeyAccessContext, enforceKeyAccess, filterAdapterModels } from "../services/keyAccess.js";
 import { resolveSmartChoice } from "../services/systemoneRouter.js";
+import { withRequestContext } from "../services/requestContext.js";
+import { teamNoAccountMessage } from "../services/teamAccess.js";
 
 /**
  * Handle chat completion request
  * Supports: OpenAI, Claude, Gemini, OpenAI Responses API formats
  * Format detection and translation handled by translator
  */
-export async function handleChat(request, clientRawRequest = null) {
+async function handleChatImpl(request, clientRawRequest = null) {
   let body;
   try {
     body = await request.json();
@@ -289,6 +291,11 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
         return unavailableResponse(status, `[${provider}/${model}] ${errorMsg}`, credentials.retryAfter, credentials.retryAfterHuman, lastHeaders);
       }
       if (excludeConnectionIds.size === 0) {
+        const teamMessage = await teamNoAccountMessage(provider);
+        if (teamMessage) {
+          log.warn("AUTH", teamMessage);
+          return errorResponse(HTTP_STATUS.FORBIDDEN, teamMessage);
+        }
         log.warn("AUTH", `No active credentials for provider: ${provider}`);
         return errorResponse(HTTP_STATUS.NOT_FOUND, `No active credentials for provider: ${provider}`);
       }
@@ -398,3 +405,5 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     return result.response;
   }
 }
+
+export const handleChat = withRequestContext(handleChatImpl);
