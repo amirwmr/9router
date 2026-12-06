@@ -5,6 +5,15 @@ import { getUserUsage, getTeamUsage } from "@/lib/db/repos/userUsageRepo.js";
 
 export const dynamic = "force-dynamic";
 
+// One of the person's teams: its size, which providers it has accounts for, and what it used.
+async function summariseTeam(t) {
+  const [usage, allConnections, members] = await Promise.all([getTeamUsage(t.id, { days: 30 }), listTeamConnections(t.id), listMembers(t.id)]);
+  delete usage.byUser;
+  const providers = {};
+  for (const c of allConnections.filter((x) => x.isActive)) providers[c.provider] = (providers[c.provider] || 0) + 1;
+  return { id: t.id, name: t.name, description: t.description, memberCount: members.length, providers, usage };
+}
+
 // GET /api/me - the signed-in person, their keys and their usage
 export async function GET(request) {
   const principal = await resolvePrincipal(request);
@@ -17,17 +26,7 @@ export async function GET(request) {
   const usage = principal.userId ? await getUserUsage(principal.userId, { days: 30 }) : null;
   // The person's teams and what each team has used. Other teams are not visible, and
   // neither are the individual members' numbers.
-  const teams = [];
-  if (principal.userId) {
-    for (const t of await getTeamsOfUser(principal.userId)) {
-      const usage = await getTeamUsage(t.id, { days: 30 });
-      delete usage.byUser;
-      const connections = (await listTeamConnections(t.id)).filter((c) => c.isActive);
-      const byProvider = {};
-      for (const c of connections) byProvider[c.provider] = (byProvider[c.provider] || 0) + 1;
-      teams.push({ id: t.id, name: t.name, description: t.description, memberCount: (await listMembers(t.id)).length, providers: byProvider, usage });
-    }
-  }
+  const teams = principal.userId ? await Promise.all((await getTeamsOfUser(principal.userId)).map(summariseTeam)) : [];
   return NextResponse.json({
     teams,
     role: principal.role,

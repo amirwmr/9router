@@ -11,7 +11,7 @@ import { HTTP_STATUS } from "open-sse/config/runtimeConfig.js";
 import { AI_PROVIDERS } from "@/shared/constants/providers";
 import { handleComboChat } from "open-sse/services/combo.js";
 import * as log from "../utils/logger.js";
-import { withRequestContext } from "../services/requestContext.js";
+import { withRequestContext, getRequestContext } from "../services/requestContext.js";
 
 // Derived from providers.js: any TTS provider not noAuth requires stored credentials
 const CREDENTIALED_PROVIDERS = new Set(
@@ -20,7 +20,9 @@ const CREDENTIALED_PROVIDERS = new Set(
     .map(([id]) => id)
 );
 
-async function handleTtsImpl(request) {
+export async function handleTts(request) {
+  // Entered from outside a request context (a route, a test): run again inside one.
+  if (!getRequestContext()) return withRequestContext(handleTts)(request);
   let body;
   try {
     body = await request.json();
@@ -126,5 +128,3 @@ async function handleSingleModelTts(body, modelStr, responseFormat, language, st
     return result.response || errorResponse(result.status, result.error);
   }
 }
-
-export const handleTts = withRequestContext(handleTtsImpl);

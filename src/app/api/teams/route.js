@@ -7,15 +7,10 @@ export const dynamic = "force-dynamic";
 export async function GET() {
   const teams = await listTeams();
   const keys = await getApiKeys();
-  const out = [];
-  for (const t of teams) {
-    out.push({
-      ...t,
-      memberCount: (await listMembers(t.id)).length,
-      connectionCount: (await listTeamConnections(t.id)).length,
-      keyCount: keys.filter((k) => k.teamId === t.id).length,
-    });
-  }
+  const out = await Promise.all(teams.map(async (t) => {
+    const [members, connections] = await Promise.all([listMembers(t.id), listTeamConnections(t.id)]);
+    return { ...t, memberCount: members.length, connectionCount: connections.length, keyCount: keys.filter((k) => k.teamId === t.id).length };
+  }));
   return NextResponse.json({ teams: out });
 }
 
