@@ -48,24 +48,31 @@ export function hasAnyLimit(limits) {
 export function validateLimitsInput(input, { withExpiry = false } = {}) {
   if (input == null || typeof input !== "object") return { ok: false, error: "limits must be an object" };
   const value = {};
-  for (const k of Object.keys(LIMIT_COLUMNS)) {
-    if (!Object.hasOwn(input, k)) continue;
-    const raw = input[k];
-    if (raw === null || raw === "") { value[k] = null; continue; }
-    const n = Number(raw);
-    if (!Number.isInteger(n) || n < 1 || n > MAX_LIMIT) return { ok: false, error: `${k} must be a whole number of at least 1, or empty for no limit` };
-    value[k] = n;
+  for (const k of Object.keys(LIMIT_COLUMNS).filter((name) => Object.hasOwn(input, name))) {
+    const parsed = parseLimit(input[k]);
+    if (parsed === undefined) return { ok: false, error: `${k} must be a whole number of at least 1, or empty for no limit` };
+    value[k] = parsed;
   }
   if (withExpiry && Object.hasOwn(input, "expiresAt")) {
-    const raw = input.expiresAt;
-    if (raw === null || raw === "") value.expiresAt = null;
-    else {
-      const t = new Date(raw);
-      if (Number.isNaN(t.getTime())) return { ok: false, error: "expiresAt must be a date" };
-      value.expiresAt = t.toISOString();
-    }
+    const expires = parseExpiry(input.expiresAt);
+    if (expires === undefined) return { ok: false, error: "expiresAt must be a date" };
+    value.expiresAt = expires;
   }
   return { ok: true, value };
+}
+
+// A limit as stored: null (unlimited) or a whole number of at least 1; undefined when it is neither.
+function parseLimit(raw) {
+  if (raw === null || raw === "") return null;
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= 1 && n <= MAX_LIMIT ? n : undefined;
+}
+
+// An expiry as stored: null or an ISO time; undefined when it is not a date.
+function parseExpiry(raw) {
+  if (raw === null || raw === "") return null;
+  const t = new Date(raw);
+  return Number.isNaN(t.getTime()) ? undefined : t.toISOString();
 }
 
 /**

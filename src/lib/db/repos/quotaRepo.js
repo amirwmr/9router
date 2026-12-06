@@ -8,7 +8,8 @@
 //   - concurrent streams: a lease row per open stream, counted under a per-scope lock
 import { v4 as uuidv4 } from "uuid";
 import { getAdapter } from "../driver.js";
-import { periodKeys, crossedThreshold, LIMIT_COLUMNS } from "../../quota/limits.js";
+import { periodKeys, crossedThreshold } from "../../quota/limits.js";
+import { eachSerial } from "../helpers/serial.js";
 
 const LEASE_TTL_MS = Number(process.env.QUOTA_LEASE_SECONDS) > 0 ? Number(process.env.QUOTA_LEASE_SECONDS) * 1000 : 30 * 60 * 1000;
 
@@ -44,7 +45,7 @@ export async function admitRequest(scope, scopeId, limit, now = new Date()) {
   );
   // Old minute rows are dead weight: sweep them now and then (cheap, idempotent, any instance).
   if (Math.random() < 0.01) {
-    const cutoff = periodKeys(new Date(now.getTime() - 3600_000)).minute;
+    const cutoff = periodKeys(new Date(now.getTime() - 3_600_000)).minute;
     await db.run(`DELETE FROM quotaCounters WHERE period LIKE 'r:%' AND period < ?`, [cutoff]).catch(() => {});
   }
   return { ok: (res?.changes ?? 0) > 0 };
@@ -98,16 +99,14 @@ export async function addUsage(scope, scopeId, { charged, cacheRead }, limits = 
   await db.transaction(async () => {
     await db.lock(lockName(scope, scopeId));
     const before = await getTokenCounters(scope, scopeId, now);
-    for (const period of [p.day, p.month, p.total]) {
-      await db.run(
-        `INSERT INTO quotaCounters(scope, scopeId, period, tokens, cacheRead, requests) VALUES(?, ?, ?, ?, ?, 1)
-         ON CONFLICT(scope, scopeId, period) DO UPDATE SET
-           tokens = quotaCounters.tokens + excluded.tokens,
-           cacheRead = quotaCounters.cacheRead + excluded.cacheRead,
-           requests = quotaCounters.requests + 1`,
-        [scope, scopeId, period, charged, cacheRead]
-      );
-    }
+    await eachSerial([p.day, p.month, p.total], (period) => db.run(
+      `INSERT INTO quotaCounters(scope, scopeId, period, tokens, cacheRead, requests) VALUES(?, ?, ?, ?, ?, 1)
+       ON CONFLICT(scope, scopeId, period) DO UPDATE SET
+         tokens = quotaCounters.tokens + excluded.tokens,
+         cacheRead = quotaCounters.cacheRead + excluded.cacheRead,
+         requests = quotaCounters.requests + 1`,
+      [scope, scopeId, period, charged, cacheRead]
+    ));
     const pairs = [["dailyTokens", "day"], ["monthlyTokens", "month"], ["totalTokens", "total"]];
     for (const [limitKey, bucket] of pairs) {
       const limit = limits[limitKey];
@@ -134,4 +133,4 @@ export async function getQuotaStatus(scope, scopeId, limits, now = new Date()) {
   };
 }
 
-export { LIMIT_COLUMNS };
+export { LIMIT_COLUMNS } from "../../quota/limits.js";
