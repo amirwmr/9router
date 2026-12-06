@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { deleteApiKey, getApiKeyById, updateApiKey, getTeamById, isMember } from "@/lib/localDb";
 import { validateKeyAccessInput } from "@/shared/utils/keyAccess.js";
 import { userScope } from "@/lib/auth/principal";
+import { keyForCaller } from "@/lib/auth/keyView";
 import { validateLimitsInput } from "@/lib/quota/limits.js";
 import { getQuotaStatus } from "@/lib/db/repos/quotaRepo.js";
 
@@ -19,11 +20,11 @@ async function loadVisibleKey(request, id) {
 export async function GET(request, { params }) {
   try {
     const { id } = await params;
-    const { key } = await loadVisibleKey(request, id);
+    const { scope, key } = await loadVisibleKey(request, id);
     if (!key) {
       return NextResponse.json({ error: "Key not found" }, { status: 404 });
     }
-    return NextResponse.json({ key, quota: await getQuotaStatus("key", key.id, key.limits) });
+    return NextResponse.json({ key: keyForCaller(key, scope), quota: await getQuotaStatus("key", key.id, key.limits) });
   } catch (error) {
     console.log("Error fetching key:", error);
     return NextResponse.json({ error: "Failed to fetch key" }, { status: 500 });
@@ -82,7 +83,7 @@ export async function PUT(request, { params }) {
 
     const updated = await updateApiKey(id, updateData);
 
-    return NextResponse.json({ key: updated });
+    return NextResponse.json({ key: keyForCaller(updated, scope) });
   } catch (error) {
     console.log("Error updating key:", error);
     return NextResponse.json({ error: "Failed to update key" }, { status: 500 });
