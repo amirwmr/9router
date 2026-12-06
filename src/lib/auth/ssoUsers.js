@@ -55,7 +55,9 @@ export function identityFromSaml(profile = {}, settings = {}, env = process.env)
 export async function provisionSsoUser(identity, settings = {}, env = process.env) {
   if (!identity?.subject) throw new Error("The identity provider did not return a subject for this person");
   const user = await upsertSsoUser(identity);
-  await syncIdpMemberships(user);
+  // groups === null: the provider's groups could not be read this time, so the memberships
+  // that came from groups are left alone (not "no groups", which would remove them).
+  if (identity.groups != null) await syncIdpMemberships(user);
   const { role, source } = effectiveRole(user, settings, env);
   return { user, role, roleSource: source, disabled: user.disabled };
 }
