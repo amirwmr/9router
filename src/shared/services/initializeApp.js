@@ -93,6 +93,12 @@ async function runHeavyStartup() {
     start: () => { getSettings().then(startHostBoundFeatures).catch((e) => console.log("[InitApp] host features failed:", e.message)); },
   });
 
+  // Daily purge of old request logs (only when REQUEST_LOG_RETENTION_DAYS is set;
+  // leader only, so one instance in a cluster does it).
+  import("@/lib/requestLog/retention.js")
+    .then(({ startRequestLogRetention }) => startRequestLogRetention())
+    .catch((e) => console.log("[RequestLog] retention start failed:", e.message));
+
   if (hasQuotaAutoPingEnabled(settings)) {
     import("@/shared/services/quotaAutoPing")
       .then(({ startQuotaAutoPing }) => startQuotaAutoPing())
