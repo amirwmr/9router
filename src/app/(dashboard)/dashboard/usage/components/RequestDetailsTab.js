@@ -93,14 +93,15 @@ export default function RequestDetailsTab() {
   });
   const [loading, setLoading] = useState(false);
   const [selectedDetail, setSelectedDetail] = useState(null);
+  const [fullDetail, setFullDetail] = useState(null);
+  const [fullLoading, setFullLoading] = useState(false);
+  const [fullError, setFullError] = useState("");
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [providers, setProviders] = useState([]);
+  const [filterOptions, setFilterOptions] = useState({ models: [], apiKeys: [] });
   const [providerNameCache, setProviderNameCache] = useState(null);
-  const [filters, setFilters] = useState({
-    provider: "",
-    startDate: "",
-    endDate: ""
-  });
+  const EMPTY_FILTERS = { provider: "", apiKeyId: "", model: "", status: "", q: "", startDate: "", endDate: "" };
+  const [filters, setFilters] = useState(EMPTY_FILTERS);
 
   const fetchProviders = useCallback(async () => {
     try {
@@ -110,6 +111,12 @@ export default function RequestDetailsTab() {
 
       const cache = await fetchProviderNames();
       setProviderNameCache(cache.providerNameCache);
+
+      const optRes = await fetch("/api/usage/request-details/filters");
+      if (optRes.ok) {
+        const opts = await optRes.json();
+        setFilterOptions({ models: opts.models || [], apiKeys: opts.apiKeys || [] });
+      }
     } catch (error) {
       console.error("Failed to fetch providers:", error);
     }
@@ -122,9 +129,9 @@ export default function RequestDetailsTab() {
         page: pagination.page.toString(),
         pageSize: pagination.pageSize.toString()
       });
-      if (filters.provider) params.append("provider", filters.provider);
-      if (filters.startDate) params.append("startDate", filters.startDate);
-      if (filters.endDate) params.append("endDate", filters.endDate);
+      for (const name of ["provider", "apiKeyId", "model", "status", "q", "startDate", "endDate"]) {
+        if (filters[name]) params.append(name, filters[name]);
+      }
 
       const res = await fetch(`/api/usage/request-details?${params}`);
       const data = await res.json();
@@ -146,9 +153,23 @@ export default function RequestDetailsTab() {
     fetchDetails();
   }, [fetchDetails]);
 
-  const handleViewDetail = (detail) => {
+  // The list carries metadata only; prompts and answers are fetched when a log is opened
+  // (they may live in an object store).
+  const handleViewDetail = async (detail) => {
     setSelectedDetail(detail);
+    setFullDetail(null);
+    setFullError("");
+    setFullLoading(true);
     setIsDrawerOpen(true);
+    try {
+      const res = await fetch(`/api/usage/request-details/${encodeURIComponent(detail.id)}`);
+      if (!res.ok) throw new Error(res.status === 404 ? "Log not found" : "Failed to load log");
+      setFullDetail(await res.json());
+    } catch (error) {
+      setFullError(error.message || "Failed to load log");
+    } finally {
+      setFullLoading(false);
+    }
   };
 
   const handlePageChange = (newPage) => {
@@ -160,8 +181,15 @@ export default function RequestDetailsTab() {
   };
 
   const handleClearFilters = () => {
-    setFilters({ provider: "", startDate: "", endDate: "" });
+    setFilters(EMPTY_FILTERS);
   };
+
+  const hasFilters = Object.values(filters).some(Boolean);
+  const selectClass = cn(
+    "h-9 px-3 rounded-lg border border-black/10 dark:border-white/10 bg-surface",
+    "text-sm text-text-main focus:outline-none focus:ring-2 focus:ring-primary/20",
+    "w-full min-w-0 cursor-pointer"
+  );
 
   return (
     <div className="flex min-w-0 flex-col gap-6">
@@ -189,6 +217,46 @@ export default function RequestDetailsTab() {
             </select>
           </div>
           
+          <div className="flex min-w-0 flex-col gap-2">
+            <label htmlFor="key-filter" className="text-sm font-medium text-text-main">API key</label>
+            <select id="key-filter" value={filters.apiKeyId} onChange={(e) => setFilters({ ...filters, apiKeyId: e.target.value })} className={selectClass} style={{ colorScheme: 'auto' }}>
+              <option value="">All keys</option>
+              {filterOptions.apiKeys.map((k) => (<option key={k.id} value={k.id}>{k.name || k.id}</option>))}
+            </select>
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-2">
+            <label htmlFor="model-filter" className="text-sm font-medium text-text-main">Model</label>
+            <select id="model-filter" value={filters.model} onChange={(e) => setFilters({ ...filters, model: e.target.value })} className={selectClass} style={{ colorScheme: 'auto' }}>
+              <option value="">All models</option>
+              {filterOptions.models.map((m) => (<option key={m} value={m}>{m}</option>))}
+            </select>
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-2">
+            <label htmlFor="status-filter" className="text-sm font-medium text-text-main">Status</label>
+            <select id="status-filter" value={filters.status} onChange={(e) => setFilters({ ...filters, status: e.target.value })} className={selectClass} style={{ colorScheme: 'auto' }}>
+              <option value="">Any</option>
+              <option value="success">Success</option>
+              <option value="error">Error</option>
+            </select>
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-2">
+            <label htmlFor="search-filter" className="text-sm font-medium text-text-main">Search</label>
+            <input
+              id="search-filter"
+              type="search"
+              placeholder="model, key, endpoint, client IP, user agent, id"
+              value={filters.q}
+              onChange={(e) => setFilters({ ...filters, q: e.target.value })}
+              className={cn(
+                "h-9 px-3 rounded-lg border border-black/10 dark:border-white/10 bg-surface",
+                "w-full min-w-0 text-sm text-text-main focus:outline-none focus:ring-2 focus:ring-primary/20"
+              )}
+            />
+          </div>
+
           <div className="flex min-w-0 flex-col gap-2">
             <label htmlFor="start-date-filter" className="text-sm font-medium text-text-main">Start Date</label>
             <input
@@ -222,7 +290,7 @@ export default function RequestDetailsTab() {
             <Button 
               variant="ghost" 
               onClick={handleClearFilters}
-              disabled={!filters.provider && !filters.startDate && !filters.endDate}
+              disabled={!hasFilters}
               className="w-full"
             >
               Clear Filters
@@ -239,6 +307,8 @@ export default function RequestDetailsTab() {
                 <th className="text-left p-4 text-sm font-semibold text-text-main">Timestamp</th>
                 <th className="text-left p-4 text-sm font-semibold text-text-main">Model</th>
                 <th className="text-left p-4 text-sm font-semibold text-text-main">Provider</th>
+                <th className="text-left p-4 text-sm font-semibold text-text-main">API key</th>
+                <th className="text-left p-4 text-sm font-semibold text-text-main">Status</th>
                 <th className="text-right p-4 text-sm font-semibold text-text-main">Input Tokens</th>
                 <th className="text-right p-4 text-sm font-semibold text-text-main">Cached</th>
                 <th className="text-right p-4 text-sm font-semibold text-text-main">Cache Creation</th>
@@ -250,7 +320,7 @@ export default function RequestDetailsTab() {
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan="7" className="p-8 text-center text-text-muted">
+                  <td colSpan="11" className="p-8 text-center text-text-muted">
                     <div className="flex items-center justify-center gap-2">
                       <span className="material-symbols-outlined animate-spin text-[20px]">progress_activity</span>
                       Loading...
@@ -259,7 +329,7 @@ export default function RequestDetailsTab() {
                 </tr>
               ) : details.length === 0 ? (
                 <tr>
-                  <td colSpan="7" className="p-8 text-center text-text-muted">
+                  <td colSpan="11" className="p-8 text-center text-text-muted">
                     No request details found
                   </td>
                 </tr>
@@ -280,6 +350,12 @@ export default function RequestDetailsTab() {
                          {getProviderName(detail.provider, providerNameCache)}
                        </span>
                      </td>
+                    <td className="max-w-[160px] truncate p-4 text-sm text-text-main">
+                      {detail.apiKeyName || "—"}
+                    </td>
+                    <td className={cn("whitespace-nowrap p-4 text-sm font-medium", detail.status === "success" ? "text-green-600" : "text-red-600")}>
+                      {detail.httpStatus || detail.status || "—"}
+                    </td>
                     <td className="p-4 text-sm text-text-main text-right font-mono">
                       {getInputTokens(detail.tokens).toLocaleString()}
                     </td>
@@ -351,6 +427,23 @@ export default function RequestDetailsTab() {
               <div>
                 <span className="text-text-muted">Model:</span>{" "}
                 <span className="text-text-main font-mono">{selectedDetail.model}</span>
+                {selectedDetail.requestedModel && selectedDetail.requestedModel !== selectedDetail.model && (
+                  <span className="text-text-muted"> (asked for <span className="font-mono">{selectedDetail.requestedModel}</span>)</span>
+                )}
+              </div>
+              <div>
+                <span className="text-text-muted">API key:</span>{" "}
+                <span className="text-text-main">{selectedDetail.apiKeyName || "—"}</span>
+                {selectedDetail.ownerUserId && <span className="text-text-muted"> (owner {selectedDetail.ownerUserId})</span>}
+              </div>
+              <div>
+                <span className="text-text-muted">Endpoint:</span>{" "}
+                <span className="break-all font-mono text-text-main">{selectedDetail.endpoint || "—"}</span>
+                {selectedDetail.httpStatus ? <span className="text-text-muted"> · HTTP {selectedDetail.httpStatus}</span> : null}
+              </div>
+              <div>
+                <span className="text-text-muted">Client:</span>{" "}
+                <span className="break-all text-text-main">{selectedDetail.clientIp || "—"}{selectedDetail.userAgent ? ` · ${selectedDetail.userAgent}` : ""}</span>
               </div>
               <div>
                 <span className="text-text-muted">Status:</span>{" "}
@@ -439,41 +532,68 @@ export default function RequestDetailsTab() {
               </div>
             )}
 
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-xs text-text-muted">Secrets (keys, tokens, cookies) are removed before a log is stored.</span>
+              <a
+                href={`/api/usage/request-details/${encodeURIComponent(selectedDetail.id)}?download=1`}
+                className="shrink-0 rounded-lg border border-black/10 px-3 py-1.5 text-sm text-text-main hover:bg-black/5 dark:border-white/10 dark:hover:bg-white/5"
+              >
+                Export JSON
+              </a>
+            </div>
+
+            {fullLoading && <p className="text-sm text-text-muted">Loading request and response...</p>}
+            {fullError && <p className="text-sm text-red-600">{fullError}</p>}
+            {fullDetail?.bodyError && (
+              <p className="text-sm text-red-600">
+                {fullDetail.bodyError === "object_missing" ? "The stored request and response were not found (deleted by retention or lost)." : "The stored request and response could not be read from the body store."}
+              </p>
+            )}
+            {fullDetail?.bodyPending && <p className="text-sm text-text-muted">The request is still running; its request and response are saved when it completes.</p>}
+
+            {fullDetail && !fullDetail.bodyError && !fullDetail.bodyPending && (
             <div className="space-y-4">
+              {fullDetail.requestHeaders && (
+                <CollapsibleSection title="0. Client Request Headers" icon="list">
+                  <pre className="max-h-[300px] max-w-full overflow-auto rounded-lg border border-black/5 bg-black/5 p-3 font-mono text-xs text-text-main dark:border-white/5 dark:bg-white/5 sm:p-4">
+                    {JSON.stringify(fullDetail.requestHeaders, null, 2)}
+                  </pre>
+                </CollapsibleSection>
+              )}
               <CollapsibleSection title="1. Client Request (Input)" defaultOpen={true} icon="input">
                 <pre className="max-h-[300px] max-w-full overflow-auto rounded-lg border border-black/5 bg-black/5 p-3 font-mono text-xs text-text-main dark:border-white/5 dark:bg-white/5 sm:p-4">
-                  {JSON.stringify(selectedDetail.request, null, 2)}
+                  {JSON.stringify(fullDetail.request, null, 2)}
                 </pre>
               </CollapsibleSection>
 
-              {selectedDetail.providerRequest && (
+              {fullDetail.providerRequest && (
                 <CollapsibleSection title="2. Provider Request (Translated)" icon="translate">
                   <pre className="max-h-[300px] max-w-full overflow-auto rounded-lg border border-black/5 bg-black/5 p-3 font-mono text-xs text-text-main dark:border-white/5 dark:bg-white/5 sm:p-4">
-                    {JSON.stringify(selectedDetail.providerRequest, null, 2)}
+                    {JSON.stringify(fullDetail.providerRequest, null, 2)}
                   </pre>
                 </CollapsibleSection>
               )}
 
-              {selectedDetail.providerResponse && (
+              {fullDetail.providerResponse && (
                 <CollapsibleSection title="3. Provider Response (Raw)" icon="data_object">
                   <pre className="max-h-[300px] max-w-full overflow-auto rounded-lg border border-black/5 bg-black/5 p-3 font-mono text-xs text-text-main dark:border-white/5 dark:bg-white/5 sm:p-4">
-                    {typeof selectedDetail.providerResponse === 'object'
-                      ? JSON.stringify(selectedDetail.providerResponse, null, 2)
-                      : selectedDetail.providerResponse
+                    {typeof fullDetail.providerResponse === 'object'
+                      ? JSON.stringify(fullDetail.providerResponse, null, 2)
+                      : fullDetail.providerResponse
                     }
                   </pre>
                 </CollapsibleSection>
               )}
               
               <CollapsibleSection title="4. Client Response (Final)" defaultOpen={true} icon="output">
-                {selectedDetail.response?.thinking && (
+                {fullDetail.response?.thinking && (
                   <div className="mb-4">
                     <h4 className="font-semibold text-text-main mb-2 flex items-center gap-2 text-xs uppercase tracking-wide opacity-70">
                       <span className="material-symbols-outlined text-[16px]">psychology</span>
                       Thinking Process
                     </h4>
                     <pre className="max-h-[200px] max-w-full overflow-auto rounded-lg border border-amber-200 bg-amber-50 p-3 font-mono text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-100 sm:p-4">
-                      {selectedDetail.response.thinking}
+                      {fullDetail.response.thinking}
                     </pre>
                   </div>
                 )}
@@ -482,10 +602,19 @@ export default function RequestDetailsTab() {
                   Content
                 </h4>
                 <pre className="max-h-[300px] max-w-full overflow-auto rounded-lg border border-black/5 bg-black/5 p-3 font-mono text-xs text-text-main dark:border-white/5 dark:bg-white/5 sm:p-4">
-                  {selectedDetail.response?.content || "[No content]"}
+                  {fullDetail.response?.content || "[No content]"}
                 </pre>
+                {fullDetail.response?.tool_calls && (
+                  <>
+                    <h4 className="font-semibold text-text-main mt-4 mb-2 text-xs uppercase tracking-wide opacity-70">Tool calls</h4>
+                    <pre className="max-h-[300px] max-w-full overflow-auto rounded-lg border border-black/5 bg-black/5 p-3 font-mono text-xs text-text-main dark:border-white/5 dark:bg-white/5 sm:p-4">
+                      {JSON.stringify(fullDetail.response.tool_calls, null, 2)}
+                    </pre>
+                  </>
+                )}
               </CollapsibleSection>
             </div>
+            )}
           </div>
         )}
       </Drawer>
