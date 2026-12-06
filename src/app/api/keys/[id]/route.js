@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { deleteApiKey, getApiKeyById, updateApiKey, getTeamById, isMember } from "@/lib/localDb";
 import { validateKeyAccessInput } from "@/shared/utils/keyAccess.js";
 import { userScope } from "@/lib/auth/principal";
+import { validateLimitsInput } from "@/lib/quota/limits.js";
+import { getQuotaStatus } from "@/lib/db/repos/quotaRepo.js";
 
 // A person who is not an administrator reaches only their own keys; to them a key
 // owned by somebody else does not exist.
@@ -21,7 +23,7 @@ export async function GET(request, { params }) {
     if (!key) {
       return NextResponse.json({ error: "Key not found" }, { status: 404 });
     }
-    return NextResponse.json({ key });
+    return NextResponse.json({ key, quota: await getQuotaStatus("key", key.id, key.limits) });
   } catch (error) {
     console.log("Error fetching key:", error);
     return NextResponse.json({ error: "Failed to fetch key" }, { status: 500 });
@@ -33,7 +35,7 @@ export async function PUT(request, { params }) {
   try {
     const { id } = await params;
     const body = await request.json();
-    const { isActive, access, ownerUserId, teamId } = body;
+    const { isActive, access, ownerUserId, teamId, limits } = body;
 
     const { scope, key: existing } = await loadVisibleKey(request, id);
     if (!existing) {
@@ -46,13 +48,18 @@ export async function PUT(request, { params }) {
       return NextResponse.json({ error: "You are no longer a member of this key's team" }, { status: 403 });
     }
     if (isActive !== undefined) updateData.isActive = isActive;
-    if (access !== undefined || ownerUserId !== undefined || teamId !== undefined) {
+    if (access !== undefined || ownerUserId !== undefined || teamId !== undefined || limits !== undefined) {
       if (scope) return NextResponse.json({ error: "Administrator access required" }, { status: 403 });
     }
     if (access !== undefined) {
       const checked = validateKeyAccessInput(access);
       if (!checked.ok) return NextResponse.json({ error: checked.error }, { status: 400 });
       updateData.access = checked.value;
+    }
+    if (limits !== undefined) {
+      const checked = validateLimitsInput(limits, { withExpiry: true });
+      if (!checked.ok) return NextResponse.json({ error: checked.error }, { status: 400 });
+      updateData.limits = checked.value;
     }
     if (ownerUserId !== undefined) updateData.ownerUserId = ownerUserId || null;
     if (teamId !== undefined) {

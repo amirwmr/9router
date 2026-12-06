@@ -3,6 +3,8 @@ import {
   getTeamById, updateTeam, deleteTeam, listMembers, listTeamConnections, getApiKeys,
 } from "@/lib/localDb";
 import { getTeamUsage } from "@/lib/db/repos/userUsageRepo.js";
+import { getQuotaStatus } from "@/lib/db/repos/quotaRepo.js";
+import { validateLimitsInput } from "@/lib/quota/limits.js";
 
 export const dynamic = "force-dynamic";
 
@@ -24,6 +26,7 @@ export async function GET(request, { params }) {
     connections,
     keys,
     usage: await getTeamUsage(id, { days }),
+    quota: await getQuotaStatus("team", id, team.limits),
   });
 }
 
@@ -32,6 +35,11 @@ export async function PATCH(request, { params }) {
   const { id } = await params;
   if (!(await getTeamById(id))) return NextResponse.json({ error: "Team not found" }, { status: 404 });
   const body = await request.json().catch(() => ({}));
+  if (body.limits !== undefined) {
+    const checked = validateLimitsInput(body.limits);
+    if (!checked.ok) return NextResponse.json({ error: checked.error }, { status: 400 });
+    body.limits = checked.value;
+  }
   try {
     return NextResponse.json({ team: await updateTeam(id, body) });
   } catch (e) {
