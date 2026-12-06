@@ -4,6 +4,7 @@
 import * as log from "../utils/logger.js";
 import { getRefreshLeadMs } from "open-sse/services/tokenRefresh.js";
 import { getCredentialExpiryMs } from "open-sse/services/oauthCredentialManager.js";
+import { registerLeaderJob, unregisterLeaderJob } from "../../lib/cluster/leader.js";
 
 /** Refresh when expiry is within 30 minutes (or the provider on-request lead, whichever larger). */
 export const BACKGROUND_REFRESH_LEAD_MS = 30 * 60 * 1000;
@@ -159,17 +160,22 @@ export function startBackgroundTokenRefresh({ intervalMs } = {}) {
     });
   };
 
-  // First pass soon after boot so idle connections don't wait a full interval.
-  initialTimeoutHandle = setTimeout(safeTick, INITIAL_DELAY_MS);
-  if (initialTimeoutHandle.unref) initialTimeoutHandle.unref();
+  const beginTimers = () => {
+    // First pass soon after boot so idle connections don't wait a full interval.
+    initialTimeoutHandle = setTimeout(safeTick, INITIAL_DELAY_MS);
+    if (initialTimeoutHandle.unref) initialTimeoutHandle.unref();
 
-  intervalHandle = setInterval(safeTick, period);
-  if (intervalHandle.unref) intervalHandle.unref();
+    intervalHandle = setInterval(safeTick, period);
+    if (intervalHandle.unref) intervalHandle.unref();
+  };
 
+  // With several instances on one PostgreSQL only the elected leader refreshes in
+  // the background; on SQLite (single instance) this starts immediately.
+  registerLeaderJob("background-token-refresh", { start: beginTimers, stop: clearTimers });
   return true;
 }
 
-export function stopBackgroundTokenRefresh() {
+function clearTimers() {
   if (initialTimeoutHandle) {
     clearTimeout(initialTimeoutHandle);
     initialTimeoutHandle = null;
@@ -178,6 +184,11 @@ export function stopBackgroundTokenRefresh() {
     clearInterval(intervalHandle);
     intervalHandle = null;
   }
+}
+
+export function stopBackgroundTokenRefresh() {
+  unregisterLeaderJob("background-token-refresh");
+  clearTimers();
   if (started) {
     started = false;
   }
