@@ -29,8 +29,11 @@ vi.mock("@/shared/utils/machineId", () => ({
   getConsistentMachineId: mocks.getConsistentMachineId,
 }));
 
+// The guard now reads the signed-in person from the session; keep this suite's
+// "token is valid / invalid" switch as the source of truth for a password session.
 vi.mock("@/lib/auth/dashboardSession", () => ({
   verifyDashboardAuthToken: mocks.verifyDashboardAuthToken,
+  getDashboardAuthSession: async (token) => ((await mocks.verifyDashboardAuthToken(token)) ? { authenticated: true } : null),
 }));
 
 const { proxy, __test__ } = await import("../../src/dashboardGuard.js");
