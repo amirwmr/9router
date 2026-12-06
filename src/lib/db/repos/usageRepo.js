@@ -3,6 +3,7 @@ import { getAdapter } from "../driver.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
 import { getMeta, setMeta } from "../helpers/metaStore.js";
 import { publish, subscribe } from "../../cluster/events.js";
+import { resolveKeyIdentity } from "./apiKeysRepo.js";
 
 function maskApiKey(key) {
   if (!key || typeof key !== "string") return null;
@@ -259,6 +260,8 @@ export async function saveRequestUsage(entry) {
     const completionTokens = Math.trunc(Number(tokens.completion_tokens || tokens.output_tokens) || 0);
 
     let inserted = false;
+    // Attribute the request to the key's owner (one indexed read; unknown keys stay unattributed).
+    const who = entry.apiKey ? await resolveKeyIdentity(entry.apiKey) : null;
 
     const dateKey = getLocalDateKey(entry.timestamp);
 
@@ -296,12 +299,12 @@ export async function saveRequestUsage(entry) {
       }
 
       await db.run(
-        `INSERT INTO usageHistory(timestamp, provider, model, connectionId, apiKey, endpoint, promptTokens, completionTokens, cost, status, tokens, meta) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO usageHistory(timestamp, provider, model, connectionId, apiKey, endpoint, promptTokens, completionTokens, cost, status, tokens, meta, keyId, userId) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           entry.timestamp, entry.provider || null, entry.model || null,
           entry.connectionId || null, entry.apiKey || null, entry.endpoint || null,
           promptTokens, completionTokens, entry.cost || 0, entry.status || "ok",
-          stringifyJson(tokens), stringifyJson({}),
+          stringifyJson(tokens), stringifyJson({}), who?.keyId || null, who?.userId || null,
         ]
       );
 
