@@ -1,6 +1,6 @@
 // Prometheus instrumentation hooks for the request path. Everything here is a
 // no-op unless METRICS_ENABLED=true and never throws into the request path.
-import { getMetrics, isMetricsEnabled, MAX_MODEL_LABELS } from "./registry.js";
+import { getMetrics, isMetricsEnabled, isMetricsReady, loadMetricsClient, MAX_MODEL_LABELS } from "./registry.js";
 
 const KEY_CACHE_TTL_MS = 60_000;
 const keyCache = new Map(); // raw key -> { label, at }
@@ -27,11 +27,18 @@ export function normalizeModel(model) {
   return s || "unknown";
 }
 
-function boundedModel(m, model) {
+// Model label of a finished request. Names are client-controlled, so a name becomes a label
+// value only after a request for it succeeded (a made-up model fails upstream and is "other"),
+// and each provider admits at most MAX_MODEL_LABELS of them: junk cannot grow the series, and
+// cannot push a real model out, because failures never take a slot.
+function boundedModel(m, provider, model, succeeded) {
   const name = normalizeModel(model);
-  if (m.knownModels.has(name)) return name;
-  if (m.knownModels.size >= MAX_MODEL_LABELS) return "other";
-  m.knownModels.add(name);
+  let set = m.knownModels.get(provider);
+  if (set?.has(name)) return name;
+  if (!succeeded) return "other";
+  if (!set) { set = new Set(); m.knownModels.set(provider, set); }
+  if (set.size >= MAX_MODEL_LABELS) return "other";
+  set.add(name);
   return name;
 }
 
@@ -72,14 +79,17 @@ const NOOP = Object.freeze({
  */
 export function startRequest({ endpoint, provider, model, apiKey = null } = {}) {
   if (!isMetricsEnabled()) return NOOP;
+  // prom-client is imported on first use; requests before it is loaded are not counted.
+  if (!isMetricsReady()) { loadMetricsClient().catch(() => {}); return NOOP; }
   let m;
   try { m = getMetrics(); } catch { return NOOP; }
   const startedAt = Date.now();
   const labels = {
     endpoint: normalizeEndpoint(endpoint),
     provider: String(provider || "unknown"),
-    model: boundedModel(m, model),
+    model: "other", // settled in finish(), once the outcome is known
   };
+  const rawModel = model;
   let done = false;
   let streamOpened = false;
   let isStream = false;
@@ -120,6 +130,7 @@ export function startRequest({ endpoint, provider, model, apiKey = null } = {}) 
       if (done) return;
       done = true;
       run(() => {
+        labels.model = boundedModel(m, labels.provider, rawModel, Number(status) < 400);
         const seconds = (durationMs ?? Date.now() - startedAt) / 1000;
         const cls = statusClass(status);
         const emit = (key) => {
@@ -163,11 +174,12 @@ function recordTokens(m, labels, usage, key) {
 }
 
 export function recordFallback(type) {
-  if (!isMetricsEnabled()) return;
+  if (!isMetricsEnabled() || !isMetricsReady()) return;
   try { getMetrics().fallbacks.inc({ type: type === "combo" ? "combo" : "account" }); } catch { /* ignore */ }
 }
 
 export async function renderMetrics() {
+  await loadMetricsClient();
   const m = getMetrics();
   return { body: await m.registry.metrics(), contentType: m.registry.contentType };
 }
