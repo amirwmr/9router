@@ -13,7 +13,7 @@
 // published it. A `null` data means "the listener connection was re-established and
 // events may have been missed": drop the cache.
 import { getAdapter } from "../db/driver.js";
-import { isSharedDatabase, getInstanceId } from "./instance.js";
+import { isSharedDatabase, getEventOrigin } from "./instance.js";
 
 const CHANNEL = "ninerouter_events";
 
@@ -40,20 +40,23 @@ export function subscribe(type, fn) {
  * nothing without a shared database. Not called at import time so that building
  * or inspecting the app never opens a connection.
  */
+// One function object, so a retried start registers it only once.
+function onNotification(payload) {
+  if (payload === null) {
+    for (const type of state.handlers.keys()) dispatch(type, null, false);
+    return;
+  }
+  let msg;
+  try { msg = JSON.parse(payload); } catch { return; }
+  if (!msg?.type || msg.from === getEventOrigin()) return; // own events were dispatched at publish time
+  dispatch(msg.type, msg.data ?? {}, false);
+}
+
 export function startClusterEvents() {
   if (!isSharedDatabase() || state.started) return state.started || Promise.resolve();
   state.started = (async () => {
     const adapter = await getAdapter();
-    await adapter.listen(CHANNEL, (payload) => {
-      if (payload === null) {
-        for (const type of state.handlers.keys()) dispatch(type, null, false);
-        return;
-      }
-      let msg;
-      try { msg = JSON.parse(payload); } catch { return; }
-      if (!msg?.type || msg.from === getInstanceId()) return; // own events were dispatched at publish time
-      dispatch(msg.type, msg.data ?? {}, false);
-    });
+    await adapter.listen(CHANNEL, onNotification);
   })().catch((e) => {
     state.started = null;
     console.warn(`[Events] cannot listen: ${e.message}`);
@@ -67,7 +70,7 @@ export async function publish(type, data = {}) {
   if (!isSharedDatabase()) return;
   try {
     const adapter = await getAdapter();
-    await adapter.notify(CHANNEL, JSON.stringify({ type, data, from: getInstanceId() }));
+    await adapter.notify(CHANNEL, JSON.stringify({ type, data, from: getEventOrigin() }));
   } catch (e) {
     console.warn(`[Events] publish ${type} failed: ${e.message}`);
   }
