@@ -26,7 +26,7 @@ export async function GET(request) {
     }
 
     const filter = { page, pageSize };
-    for (const name of ["provider", "model", "connectionId", "status", "httpStatus", "apiKeyId", "apiKeyName", "ownerUserId", "endpoint", "q", "startDate", "endDate"]) {
+    for (const name of ["provider", "model", "connectionId", "status", "httpStatus", "apiKeyId", "apiKeyName", "ownerUserId", "teamId", "endpoint", "q", "startDate", "endDate"]) {
       const v = searchParams.get(name);
       if (v) filter[name] = v;
     }

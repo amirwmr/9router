@@ -106,7 +106,7 @@ async function resolveKeyInfo(rawKey) {
   try {
     const db = await getAdapter();
     const row = await db.get(`SELECT * FROM apiKeys WHERE key = ?`, [rawKey]);
-    if (row) info = { id: row.id, name: row.name, ownerUserId: row.ownerUserId ?? null };
+    if (row) info = { id: row.id, name: row.name, ownerUserId: row.ownerUserId ?? null, teamId: row.teamId ?? null };
   } catch { /* leave unattributed */ }
   if (keyCache.size >= KEY_CACHE_MAX) keyCache.delete(keyCache.keys().next().value);
   keyCache.set(hash, { info, at: Date.now() });
@@ -132,7 +132,7 @@ const COLUMNS = [
   "id", "timestamp", "provider", "model", "connectionId", "status", "data",
   "apiKeyId", "apiKeyName", "ownerUserId", "requestedModel", "endpoint", "httpStatus",
   "inputTokens", "outputTokens", "cachedTokens", "cacheCreationTokens", "reasoningTokens",
-  "latencyMs", "ttftMs", "clientIp", "userAgent", "bodyStore", "bodyKey", "bodyBytes",
+  "latencyMs", "ttftMs", "clientIp", "userAgent", "bodyStore", "bodyKey", "bodyBytes", "teamId",
 ];
 const UPSERT_SQL = `INSERT INTO requestDetails(${COLUMNS.join(", ")}) VALUES(${COLUMNS.map(() => "?").join(", ")}) ON CONFLICT(id) DO UPDATE SET ${COLUMNS.filter((c) => c !== "id").map((c) => `${c} = excluded.${c}`).join(", ")}`;
 
@@ -193,7 +193,7 @@ async function processBatch(items) {
         c.apiKeyId, c.apiKeyName, c.ownerUserId, c.requestedModel, c.endpoint, c.httpStatus,
         c.inputTokens, c.outputTokens, c.cachedTokens, c.cacheCreationTokens, c.reasoningTokens,
         c.latencyMs, c.ttftMs, c.clientIp, c.userAgent,
-        inline ? "db" : "s3", rec.bodyKey || null, rec.bodyBytes ?? null,
+        inline ? "db" : "s3", rec.bodyKey || null, rec.bodyBytes ?? null, c.teamId ?? null,
       ]);
     }
 
@@ -247,7 +247,7 @@ export async function saveRequestDetail(detail) {
 
 // ---- read path ---------------------------------------------------------------------
 
-const LIST_COLUMNS = `id, timestamp, provider, model, requestedModel, connectionId, status, httpStatus, endpoint, apiKeyId, apiKeyName, ownerUserId, inputTokens, outputTokens, cachedTokens, cacheCreationTokens, reasoningTokens, latencyMs, ttftMs, clientIp, userAgent, bodyStore, bodyKey, CASE WHEN inputTokens IS NULL THEN data ELSE NULL END AS legacy`;
+const LIST_COLUMNS = `id, timestamp, provider, model, requestedModel, connectionId, status, httpStatus, endpoint, apiKeyId, apiKeyName, ownerUserId, teamId, inputTokens, outputTokens, cachedTokens, cacheCreationTokens, reasoningTokens, latencyMs, ttftMs, clientIp, userAgent, bodyStore, bodyKey, CASE WHEN inputTokens IS NULL THEN data ELSE NULL END AS legacy`;
 
 const likeEscape = (s) => String(s).replace(/[!%_]/g, (c) => `!${c}`);
 
@@ -266,6 +266,7 @@ function summaryFromRow(row) {
     apiKeyId: row.apiKeyId,
     apiKeyName: row.apiKeyName,
     ownerUserId: row.ownerUserId,
+    teamId: row.teamId ?? null,
     clientIp: row.clientIp,
     userAgent: row.userAgent,
     tokens: {
@@ -280,10 +281,23 @@ function summaryFromRow(row) {
   };
 }
 
+// SQL fragment for a viewer scope ({ ownerUserId } and/or { apiKeyIds }). A scope that
+// names nothing matches nothing, never everything.
+function scopeCondition(scope, params) {
+  const { ownerUserId, apiKeyIds } = scope;
+  const parts = [];
+  if (ownerUserId) { parts.push("ownerUserId = ?"); params.push(ownerUserId); }
+  if (Array.isArray(apiKeyIds) && apiKeyIds.length) {
+    parts.push(`apiKeyId IN (${apiKeyIds.map(() => "?").join(",")})`);
+    params.push(...apiKeyIds);
+  }
+  return parts.length ? `(${parts.join(" OR ")})` : "1 = 0";
+}
+
 /**
  * Filtered, paged list of log summaries (no bodies).
  * filter: provider, model, connectionId, status, httpStatus, apiKeyId, apiKeyName,
- *   ownerUserId, endpoint, q (text over metadata), startDate, endDate, page, pageSize,
+ *   ownerUserId, teamId, endpoint, q (text over metadata), startDate, endDate, page, pageSize,
  *   scope ({ ownerUserId } | { apiKeyIds: [...] } from requestLog/access.js).
  */
 export async function getRequestDetails(filter = {}) {
@@ -298,6 +312,7 @@ export async function getRequestDetails(filter = {}) {
   if (filter.httpStatus) { conds.push("httpStatus = ?"); params.push(Number(filter.httpStatus)); }
   if (filter.apiKeyId) { conds.push("apiKeyId = ?"); params.push(filter.apiKeyId); }
   if (filter.apiKeyName) { conds.push("apiKeyName = ?"); params.push(filter.apiKeyName); }
+  if (filter.teamId) { conds.push("teamId = ?"); params.push(filter.teamId); }
   if (filter.ownerUserId) { conds.push("ownerUserId = ?"); params.push(filter.ownerUserId); }
   if (filter.endpoint) { conds.push("endpoint = ?"); params.push(filter.endpoint); }
   if (filter.startDate) { conds.push("timestamp >= ?"); params.push(new Date(filter.startDate).toISOString()); }
@@ -308,16 +323,7 @@ export async function getRequestDetails(filter = {}) {
     conds.push(`(${cols.map((c) => `LOWER(${c}) LIKE ? ESCAPE '!'`).join(" OR ")})`);
     params.push(...cols.map(() => like));
   }
-  if (filter.scope) {
-    const { ownerUserId, apiKeyIds } = filter.scope;
-    const parts = [];
-    if (ownerUserId) { parts.push("ownerUserId = ?"); params.push(ownerUserId); }
-    if (Array.isArray(apiKeyIds)) {
-      if (apiKeyIds.length) { parts.push(`apiKeyId IN (${apiKeyIds.map(() => "?").join(",")})`); params.push(...apiKeyIds); }
-    }
-    // A scope that names nothing matches nothing, never everything.
-    conds.push(parts.length ? `(${parts.join(" OR ")})` : "1 = 0");
-  }
+  if (filter.scope) conds.push(scopeCondition(filter.scope, params));
 
   const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
   const cntRow = await db.get(`SELECT COUNT(*) as c FROM requestDetails ${where}`, params);
@@ -340,9 +346,11 @@ export async function getRequestDetails(filter = {}) {
   };
 }
 
-export async function getDistinctProviders() {
+export async function getDistinctProviders(scope = null) {
   const db = await getAdapter();
-  const rows = await db.all(`SELECT DISTINCT provider FROM requestDetails WHERE provider IS NOT NULL ORDER BY provider ASC`);
+  const params = [];
+  const extra = scope ? ` AND ${scopeCondition(scope, params)}` : "";
+  const rows = await db.all(`SELECT DISTINCT provider FROM requestDetails WHERE provider IS NOT NULL${extra} ORDER BY provider ASC`, params);
   return rows.map((r) => r.provider);
 }
 
@@ -352,7 +360,7 @@ export async function getDistinctProviders() {
  */
 export async function getRequestDetailById(id) {
   const db = await getAdapter();
-  const row = await db.get(`SELECT data, bodyStore, bodyKey, apiKeyId, ownerUserId FROM requestDetails WHERE id = ?`, [id]);
+  const row = await db.get(`SELECT data, bodyStore, bodyKey, apiKeyId, ownerUserId, teamId FROM requestDetails WHERE id = ?`, [id]);
   if (!row) return null;
   const detail = parseJson(row.data, null);
   if (!detail) return detail;
@@ -373,18 +381,23 @@ export async function getRequestDetailById(id) {
   // Ownership as stored, for the access check (the log's own data repeats it).
   detail.apiKeyId = detail.apiKeyId ?? row.apiKeyId ?? null;
   detail.ownerUserId = detail.ownerUserId ?? row.ownerUserId ?? null;
+  detail.teamId = detail.teamId ?? row.teamId ?? null;
   return detail;
 }
 
-export async function getDistinctApiKeys() {
+export async function getDistinctApiKeys(scope = null) {
   const db = await getAdapter();
-  const rows = await db.all(`SELECT DISTINCT apiKeyId, apiKeyName FROM requestDetails WHERE apiKeyId IS NOT NULL ORDER BY apiKeyName ASC`);
+  const params = [];
+  const extra = scope ? ` AND ${scopeCondition(scope, params)}` : "";
+  const rows = await db.all(`SELECT DISTINCT apiKeyId, apiKeyName FROM requestDetails WHERE apiKeyId IS NOT NULL${extra} ORDER BY apiKeyName ASC`, params);
   return rows.map((r) => ({ id: r.apiKeyId, name: r.apiKeyName }));
 }
 
-export async function getDistinctModels() {
+export async function getDistinctModels(scope = null) {
   const db = await getAdapter();
-  const rows = await db.all(`SELECT DISTINCT model FROM requestDetails WHERE model IS NOT NULL ORDER BY model ASC`);
+  const params = [];
+  const extra = scope ? ` AND ${scopeCondition(scope, params)}` : "";
+  const rows = await db.all(`SELECT DISTINCT model FROM requestDetails WHERE model IS NOT NULL${extra} ORDER BY model ASC`, params);
   return rows.map((r) => r.model);
 }
 

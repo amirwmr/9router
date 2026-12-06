@@ -17,6 +17,12 @@ export const USER_API_RULES = [
   { pattern: /^\/api\/keys$/, methods: ["GET", "POST"] },
   { pattern: /^\/api\/keys\/[^/]+$/, methods: ["GET", "PUT", "DELETE"] },
   { pattern: /^\/api\/keys\/[^/]+\/rotate$/, methods: ["POST"] },
+  // Request logs: read-only, and the handlers scope every answer to the logs of the
+  // caller's own keys (src/lib/requestLog/access.js). The queue/store counters
+  // (/stats) stay administrator-only.
+  { pattern: /^\/api\/usage\/request-details$/, methods: ["GET"] },
+  { pattern: /^\/api\/usage\/request-details\/filters$/, methods: ["GET"] },
+  { pattern: /^\/api\/usage\/request-details\/(?!stats$|filters$)[^/]+$/, methods: ["GET"] },
 ];
 
 export function isUserApi(method, pathname) {

@@ -58,7 +58,6 @@ describe("routes and retention job on SQLite", () => {
     await db.initDb();
     await db.updateSettings({ enableObservability: true, observabilityBatchSize: 1000, observabilityFlushIntervalMs: 600000 });
     adapter = await (await import("@/lib/db/driver.js")).getAdapter();
-    await adapter.exec(`ALTER TABLE apiKeys ADD COLUMN ownerUserId TEXT`);
     for (const [id, owner] of [["k-a", "alice"], ["k-b", "bob"]]) {
       await adapter.run(`INSERT INTO apiKeys(id, key, name, machineId, isActive, createdAt, ownerUserId) VALUES(?, ?, ?, ?, 1, ?, ?)`, [id, `sk-${id}-0123456789abcdef`, id, "m", new Date().toISOString(), owner]);
     }
@@ -102,7 +101,8 @@ describe("routes and retention job on SQLite", () => {
     expect((await get("@/app/api/usage/request-details/[id]/route.js", "/x", { id: "la" })).status).toBe(200);
     expect((await get("@/app/api/usage/request-details/[id]/route.js", "/x", { id: "lb" })).status).toBe(404);
     expect((await get("@/app/api/usage/request-details/[id]/route.js", "/x", { id: "nope" })).status).toBe(404);
-    expect(await (await get("@/app/api/usage/request-details/filters/route.js", "/x")).json()).toEqual({ providers: [], models: [], apiKeys: [] });
+    // the drop-down values come from the viewer's own logs only (never bob's key)
+    expect(await (await get("@/app/api/usage/request-details/filters/route.js", "/x")).json()).toEqual({ providers: ["p"], models: ["m"], apiKeys: [{ id: "k-a", name: "k-a" }] });
     expect((await get("@/app/api/usage/request-details/stats/route.js", "/x")).status).toBe(403);
     viewer = { role: "admin", userId: null };
   });

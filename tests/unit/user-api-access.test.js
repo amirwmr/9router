@@ -60,7 +60,7 @@ function req(pathname, { method = "GET", token } = {}) {
 
 const PUBLIC_EXACT_OR_PREFIX = [
   "/api/health", "/api/init", "/api/locale", "/api/auth/login", "/api/auth/logout", "/api/auth/status",
-  "/api/auth/oidc", "/api/auth/saml", "/api/settings/require-login",
+  "/api/auth/oidc", "/api/auth/saml", "/api/settings/require-login", "/api/metrics",
 ];
 
 beforeEach(() => {
@@ -111,12 +111,16 @@ describe("non-administrators on /api", () => {
       ...METHODS.filter((m) => m !== "PATCH" && m !== "DELETE" && m !== "PUT").map((m) => `${m} /api/keys`),
       "DELETE /api/keys/x", "GET /api/keys/x", "PUT /api/keys/x", "POST /api/keys/x/rotate",
       ...METHODS.flatMap((m) => [`${m} /api/me`, `${m} /api/me/key-requests`, `${m} /api/me/key-requests/x`, `${m} /api/me/key-requests/x/claim`]),
+      // request logs: read only; the handlers scope every answer to the caller's own keys
+      "GET /api/usage/request-details", "GET /api/usage/request-details/filters", "GET /api/usage/request-details/x",
     ].sort());
   });
 
   it("the allow-list in code is what the test just observed", () => {
     expect(USER_API_RULES.map((r) => r.pattern.source)).toEqual([
       "^\\/api\\/me(\\/[^/]+)*$", "^\\/api\\/keys$", "^\\/api\\/keys\\/[^/]+$", "^\\/api\\/keys\\/[^/]+\\/rotate$",
+      "^\\/api\\/usage\\/request-details$", "^\\/api\\/usage\\/request-details\\/filters$",
+      "^\\/api\\/usage\\/request-details\\/(?!stats$|filters$)[^/]+$",
     ]);
   });
 

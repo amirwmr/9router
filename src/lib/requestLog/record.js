@@ -38,7 +38,7 @@ export function tokenColumns(tokens) {
 
 /**
  * @param detail  object saved by the chat handlers (see buildRequestDetail)
- * @param opts    { key: {id,name,ownerUserId}|null, maxBodyBytes, previewChars, scrub }
+ * @param opts    { key: {id,name,ownerUserId,teamId}|null, maxBodyBytes, previewChars, scrub }
  * @returns { meta, bodies, columns }
  *   meta     - JSON stored in requestDetails.data (no bodies when they go elsewhere)
  *   bodies   - { request, providerRequest, providerResponse, response }, redacted
@@ -76,6 +76,7 @@ export function buildLogRecord(detail, { key = null, maxBodyBytes, previewChars 
     apiKeyId: key?.id || null,
     apiKeyName: str(key?.name, 200),
     ownerUserId: key?.ownerUserId ? String(key.ownerUserId) : null,
+    teamId: key?.teamId ? String(key.teamId) : null,
     clientIp: str(d.clientIp, 100),
     userAgent: str(d.userAgent, 300),
     latency: { ttft: intOrNull(latency.ttft) ?? 0, total: intOrNull(latency.total) ?? 0 },
@@ -95,6 +96,7 @@ export function buildLogRecord(detail, { key = null, maxBodyBytes, previewChars 
     apiKeyId: meta.apiKeyId,
     apiKeyName: meta.apiKeyName,
     ownerUserId: meta.ownerUserId,
+    teamId: meta.teamId,
     requestedModel: meta.requestedModel,
     endpoint: meta.endpoint,
     httpStatus,

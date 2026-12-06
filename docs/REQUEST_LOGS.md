@@ -75,11 +75,18 @@ All under the dashboard login.
 
 ### Who may see what
 
-`src/lib/requestLog/access.js` is the only place that decides. Today there is one administrator: every signed-in dashboard session is an admin and sees all logs. With "require login" switched off the viewer is anonymous: metadata is listed as before but prompts and answers are replaced by `{redacted:true}` (the behaviour this endpoint had before). For the multi-user feature, make `resolveLogViewer` return `{ role: "user", userId }` for a signed-in user: the list is then restricted to `ownerUserId = userId`, a detail the user does not own answers 404, and the global filter lists are hidden. Admins keep seeing everything.
+`src/lib/requestLog/access.js` is the only place that decides, from the dashboard session:
+
+* **Administrators** (the password login, an administrator by role, the local CLI token) see every log and can filter by `teamId`.
+* **A signed-in user** sees the logs of the keys they own (`ownerUserId` = their id): the list is restricted, the drop-down values come from their own logs, a detail they do not own answers 404, prompts and answers of their own logs are visible to them. **Being in the same team gives no access to another member's logs**; only the key's owner and administrators see what went through it. The queue/store counters (`/stats`) stay administrator-only.
+* With "require login" switched off the viewer is anonymous: metadata is listed as before but prompts and answers are replaced by `{redacted:true}`.
+* No usable session (signed out, disabled person) matches no log.
+
+The three read routes (`/api/usage/request-details`, `/filters`, `/<id>`) are on the non-administrator allow-list of the dashboard guard (`src/lib/auth/apiAccess.js`); every other `/api/usage/*` route stays administrator-only. Each log records the key's owner and the key's team (`teamId`) at the time of the request.
 
 ## Storage layout and upgrade
 
-`requestDetails` gained nullable columns (`apiKeyId`, `apiKeyName`, `ownerUserId`, `requestedModel`, `endpoint`, `httpStatus`, token and latency columns, `clientIp`, `userAgent`, `bodyStore`, `bodyKey`, `bodyBytes`) and indexes on `(apiKeyId, timestamp)` and `(ownerUserId, timestamp)`. They are added at start (schema version 3); existing rows keep working and are read from their `data` JSON. The table is excluded from database backups, as before; the bucket is not.
+`requestDetails` gained nullable columns (`apiKeyId`, `apiKeyName`, `ownerUserId`, `teamId`, `requestedModel`, `endpoint`, `httpStatus`, token and latency columns, `clientIp`, `userAgent`, `bodyStore`, `bodyKey`, `bodyBytes`) and indexes on `(apiKeyId, timestamp)` and `(ownerUserId, timestamp)`. They are added at start (schema version 3); existing rows keep working and are read from their `data` JSON. The table is excluded from database backups, as before; the bucket is not.
 
 ## S3 client
 
