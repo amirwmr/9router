@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getRequestDetailById } from "@/lib/requestDetailsDb";
-import { resolveLogViewer, canViewLog, canViewBodies } from "@/lib/requestLog/access";
+import { resolveLogViewer, canViewLog, canViewBodies, stripIdentity } from "@/lib/requestLog/access";
 
 /**
  * GET /api/usage/request-details/<id>
@@ -9,17 +9,24 @@ import { resolveLogViewer, canViewLog, canViewBodies } from "@/lib/requestLog/ac
  */
 export async function GET(request, { params }) {
   try {
-    const { id } = await params;
-    const detail = await getRequestDetailById(decodeURIComponent(id));
+    const { id: rawId } = await params;
+    let id;
+    try { id = decodeURIComponent(rawId); } catch { return NextResponse.json({ error: "Not found" }, { status: 404 }); }
     const viewer = await resolveLogViewer(request);
+    // Metadata first, so the access check runs before anything is fetched from the body
+    // store; the bodies are only read for a viewer who may see them.
+    let detail = await getRequestDetailById(id, { bodies: false });
     // Same answer for "missing" and "not yours": do not reveal other people's ids.
     if (!detail || !canViewLog(viewer, detail)) {
       return NextResponse.json({ error: "Not found" }, { status: 404 });
     }
-    if (!canViewBodies(viewer)) {
+    if (canViewBodies(viewer)) {
+      detail = (await getRequestDetailById(id)) || detail;
+    } else {
       for (const key of ["request", "providerRequest", "providerResponse", "response", "requestHeaders"]) {
         if (detail[key] !== undefined) detail[key] = { redacted: true };
       }
+      if (viewer.role === "anonymous") detail = stripIdentity(detail);
     }
     const headers = {};
     if (new URL(request.url).searchParams.get("download")) {

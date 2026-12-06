@@ -39,3 +39,14 @@ export function canViewLog(viewer, log) {
   if (viewer.role === "admin" || viewer.role === "anonymous") return true;
   return Boolean(viewer.userId && log && log.ownerUserId && String(log.ownerUserId) === String(viewer.userId));
 }
+
+// What an anonymous viewer (login switched off) may read: model, tokens, latency, status.
+// Not who, from where, or with which key.
+const IDENTITY_FIELDS = ["clientIp", "userAgent", "ownerUserId", "apiKeyId", "apiKeyName"];
+
+export function stripIdentity(log) {
+  if (!log) return log;
+  const out = { ...log };
+  for (const f of IDENTITY_FIELDS) if (f in out) out[f] = null;
+  return out;
+}

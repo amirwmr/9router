@@ -52,12 +52,49 @@ function isSensitiveKey(key) {
   return /(?:^|[a-z])(?:apikey|secret|password|passwd)$/.test(n) || /(?:access|refresh|id|session|auth|bearer)token$/.test(n);
 }
 
+function scan(text) {
+  let out = text;
+  for (const [re, replacement] of VALUE_PATTERNS) out = out.replace(re, replacement);
+  return out;
+}
+
+// Long strings (a 10 MB prompt) are scanned in pieces so the cost stays bounded per call, but
+// every piece is scanned: a key at the end of a long body must not survive. Pieces are cut at
+// whitespace or punctuation (a credential contains none), so no key is split across two.
 export function redactString(value) {
   if (typeof value !== "string" || value.length === 0) return value;
-  const head = value.length > MAX_SCAN_CHARS ? value.slice(0, MAX_SCAN_CHARS) : value;
-  let out = head;
-  for (const [re, replacement] of VALUE_PATTERNS) out = out.replace(re, replacement);
-  return head.length === value.length ? out : out + value.slice(MAX_SCAN_CHARS);
+  if (value.length <= MAX_SCAN_CHARS) return scan(value);
+  const parts = [];
+  let start = 0;
+  while (start < value.length) {
+    let end = Math.min(start + MAX_SCAN_CHARS, value.length);
+    if (end < value.length) {
+      const window = value.slice(Math.max(start, end - 4096), end);
+      const cut = window.search(/[\s"',;:(){}[\]<>](?=[^\s"',;:(){}[\]<>]*$)/);
+      if (cut >= 0) end = Math.max(start, end - 4096) + cut + 1;
+    }
+    parts.push(scan(value.slice(start, end)));
+    start = end;
+  }
+  return parts.join("");
+}
+
+// Query parameters that carry a credential (Gemini `?key=`, OAuth `access_token`, ...).
+const SENSITIVE_QUERY = /^(key|api[-_]?key|apikey|access[-_]?token|token|auth|signature|sig|secret|password|client[-_]?secret|x-goog-api-key)$/i;
+
+/** A URL with credential-carrying query values replaced, for logs and files. Never throws. */
+export function redactUrl(url) {
+  if (typeof url !== "string" || !url) return url;
+  try {
+    const u = new URL(url);
+    if (u.username || u.password) { u.username = ""; u.password = ""; }
+    for (const name of [...u.searchParams.keys()]) {
+      u.searchParams.set(name, SENSITIVE_QUERY.test(name) ? REDACTED : redactString(u.searchParams.get(name)));
+    }
+    return u.toString();
+  } catch {
+    return redactString(url);
+  }
 }
 
 /** Headers as a plain object (Headers, Map-like entries or object) with secrets replaced. */
@@ -92,6 +129,7 @@ export function redactDeep(value, { scanStrings = true } = {}) {
       const out = {};
       for (const [k, x] of Object.entries(v)) {
         if (k.toLowerCase() === "headers" && x && typeof x === "object") out[k] = redactHeaders(x);
+        else if (k.toLowerCase() === "url" && typeof x === "string") out[k] = redactUrl(x);
         else if (isSensitiveKey(k) && x !== null && x !== undefined && x !== "" && (typeof x !== "object" || WHOLE_VALUE_KEYS.has(normaliseKey(k)))) out[k] = REDACTED;
         else out[k] = walk(x, depth + 1);
       }
