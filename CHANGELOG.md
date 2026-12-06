@@ -1,6 +1,7 @@
 # Unreleased
 
 ## Features
+- **Multi-instance**: several 9Router instances can share one PostgreSQL database. OAuth token refresh is serialised across instances (the stored tokens are re-read under a cluster lock, so a rotated refresh token is never reused), background token refresh, quota pings and host-bound features run on one elected leader with automatic failover, schema migration runs under an advisory lock, pricing/settings/usage caches and dashboard stats are invalidated across instances (LISTEN/NOTIFY), the dashboard cookie key and the login lockout are shared, and `GET /api/health/ready` reports database reachability. The dashboard self-update is off inside containers (`DISABLE_SELF_UPDATE`). See `docs/MULTI_INSTANCE.md`.
 - **Database**: optional PostgreSQL storage. Set `DATABASE_URL=postgres://...` and 9router keeps providers, keys, combos, settings and usage in PostgreSQL; SQLite remains the zero-config default. The storage adapter interface is now async, `scripts/migrate-sqlite-to-postgres.mjs` copies an existing SQLite file into an empty database with per-table row-count verification, and file backups are skipped on PostgreSQL (use the database's own backups).
 
 # v0.5.128 (2026-12-05)
