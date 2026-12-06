@@ -27,6 +27,15 @@ import {
   refreshProviderCredentials as _refreshProviderCredentials,
   shouldRefreshCredentials as _shouldRefreshCredentials,
 } from "open-sse/services/oauthCredentialManager.js";
+import { setRefreshCoordinator } from "open-sse/services/refreshCoordinatorHook.js";
+import { createRefreshCoordinator } from "../../lib/cluster/refreshCoordinator.js";
+
+// Several instances on one PostgreSQL must not refresh the same connection at once
+// (single-use refresh tokens). No effect with SQLite.
+setRefreshCoordinator(createRefreshCoordinator({
+  persist: (connectionId, refreshed, snapshot) =>
+    updateProviderCredentials(connectionId, { ...refreshed, existingProviderSpecificData: snapshot.providerSpecificData }),
+}));
 
 export const TOKEN_EXPIRY_BUFFER_MS = BUFFER_MS;
 
