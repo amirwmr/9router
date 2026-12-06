@@ -1,5 +1,6 @@
 // Turns what an identity provider says about a person into a stored user.
 import { upsertSsoUser } from "@/lib/db/repos/usersRepo.js";
+import { syncIdpMemberships } from "@/lib/db/repos/teamsRepo.js";
 import { getAdminRules, readGroupsClaim, effectiveRole } from "./roles.js";
 import { pickOidcDisplayName, pickOidcEmail, isOidcEmailVerified } from "./oidc.js";
 import { pickSamlEmail, pickSamlDisplayName } from "./saml.js";
@@ -54,6 +55,7 @@ export function identityFromSaml(profile = {}, settings = {}, env = process.env)
 export async function provisionSsoUser(identity, settings = {}, env = process.env) {
   if (!identity?.subject) throw new Error("The identity provider did not return a subject for this person");
   const user = await upsertSsoUser(identity);
+  await syncIdpMemberships(user);
   const { role, source } = effectiveRole(user, settings, env);
   return { user, role, roleSource: source, disabled: user.disabled };
 }
