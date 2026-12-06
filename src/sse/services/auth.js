@@ -6,6 +6,7 @@ import { getAzureDeploymentPool } from "open-sse/providers/azureDeployment.js";
 import { resolveProviderId, FREE_PROVIDERS } from "@/shared/constants/providers.js";
 import { getAntigravityQuotaCache, getAntigravityModelQuota } from "./antigravityQuota.js";
 import { recoverCodexRateLimitLocks } from "./codexQuotaRecovery.js";
+import { getRequestContext, connectionVisibleToTeam } from "./requestContext.js";
 import * as log from "../utils/logger.js";
 
 // Mutex to prevent race conditions during account selection
@@ -86,7 +87,11 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
       };
     }
 
-    const connections = await getProviderConnections({ provider: providerId, isActive: true });
+    // Team isolation: a key of team A never reaches an account of team B, whatever the
+    // fallback or the combo asks for. Everything below only ever sees the visible ones.
+    const scopeTeamId = getRequestContext()?.teamId || null;
+    const connections = (await getProviderConnections({ provider: providerId, isActive: true }))
+      .filter((c) => connectionVisibleToTeam(c, scopeTeamId));
     log.debug("AUTH", `${provider} | total connections: ${connections.length}, excludeIds: ${excludeSet.size > 0 ? [...excludeSet].join(",") : "none"}, model: ${model || "any"}`);
 
     if (connections.length === 0) {
