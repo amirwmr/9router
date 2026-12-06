@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import { ensureDirs, DATA_FILE } from "./paths.js";
 import { stripNullBytes } from "./helpers/nullBytes.js";
 import { wrapSqliteAsync } from "./adapters/asyncSqlite.js";
@@ -96,12 +97,44 @@ function withNullByteSafeParams(adapter) {
   };
 }
 
+// An existing SQLite install that gets a DATABASE_URL (a PaaS or .env injecting it for
+// another service, a copied compose file) would otherwise start on an empty PostgreSQL
+// database and look like data loss. Refuse unless the operator says it is intended.
+function sqliteFileHasData() {
+  try { return fs.statSync(DATA_FILE).size > 0; } catch { return false; }
+}
+
+// "Empty" = never initialised, or schema only (a dry run of the migration script creates it).
+async function postgresHoldsData(adapter) {
+  if (!(await adapter.tableColumns("_meta")).length) return false;
+  for (const t of ["settings", "providerConnections", "apiKeys", "usageHistory", "combos", "providerNodes"]) {
+    if (!(await adapter.tableColumns(t)).length) continue;
+    const row = await adapter.get(`SELECT COUNT(*) AS n FROM ${t}`);
+    if (Number(row?.n) > 0) return true;
+  }
+  return false;
+}
+
+async function refuseEmptyPostgresOverSqlite(adapter) {
+  if (/^(1|true|yes)$/i.test(process.env.DATABASE_ALLOW_EMPTY || "")) return;
+  if (!sqliteFileHasData()) return;
+  if (await postgresHoldsData(adapter)) return;
+  try { await adapter.close?.(); } catch {}
+  throw new Error(
+    `[DB] DATABASE_URL points at an empty PostgreSQL database, but ${DATA_FILE} already holds a SQLite database. ` +
+    `Starting would hide your existing data. To move it, run: ` +
+    `node scripts/migrate-sqlite-to-postgres.mjs --from ${DATA_FILE} (target taken from DATABASE_URL). ` +
+    `To start fresh on PostgreSQL anyway, set DATABASE_ALLOW_EMPTY=true; to keep using SQLite, unset DATABASE_URL.`
+  );
+}
+
 async function initAdapter() {
   ensureDirs();
   const pgUrl = getDatabaseUrl();
   let adapter;
   if (pgUrl) {
     adapter = await createPostgres(pgUrl);
+    await refuseEmptyPostgresOverSqlite(adapter);
   } else {
     // Order per runtime:
     //   Bun:  bun:sqlite → sql.js
@@ -129,7 +162,17 @@ async function initAdapter() {
 
 export async function getAdapter() {
   if (state.instance) return state.instance;
-  if (!state.initPromise) state.initPromise = initAdapter().then((a) => { state.instance = a; return a; });
+  if (!state.initPromise) {
+    state.initPromise = initAdapter().then(
+      (a) => { state.instance = a; return a; },
+      (e) => {
+        // Do not cache a failed start: the next call retries, so a database that was
+        // down at boot is picked up as soon as it is back, without a restart.
+        state.initPromise = null;
+        throw e;
+      },
+    );
+  }
   return state.initPromise;
 }
 

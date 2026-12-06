@@ -64,7 +64,7 @@ docker run -d \
   decolua/9router:latest
 ```
 
-The tables are created on first start. If the database is unreachable the container exits instead of starting on an empty SQLite file. To move an existing SQLite install, see [Use PostgreSQL](README.md#use-postgresql) in the README (`scripts/migrate-sqlite-to-postgres.mjs`).
+The tables are created on first start. If the database is unreachable the requests fail and the connection is retried; the container never starts on an empty SQLite file. If `DATA_DIR` already holds a SQLite database and the PostgreSQL database is empty it refuses to start until you migrate or set `DATABASE_ALLOW_EMPTY=true`. To move an existing SQLite install, see [Use PostgreSQL](README.md#use-postgresql) in the README (`scripts/migrate-sqlite-to-postgres.mjs`).
 
 ## Optional env vars
 

@@ -72,6 +72,13 @@ function buildPoolConfig(url) {
   return config;
 }
 
+const guarded = new WeakSet();
+function guardClient(client) {
+  if (guarded.has(client)) return;
+  guarded.add(client);
+  client.on("error", (e) => console.warn(`[DB] PostgreSQL client error: ${e.message}`));
+}
+
 export async function createPostgresAdapter(url) {
   const pool = new pg.Pool(buildPoolConfig(url));
   // An idle client can be dropped by the server (restart, failover). Do not crash.
@@ -138,6 +145,10 @@ export async function createPostgresAdapter(url) {
         }
       }
       const client = await pool.connect();
+      // A checked-out client is no longer covered by the pool's idle-client handler:
+      // a backend killed or a failover between two statements would emit an unhandled
+      // 'error' event and crash the process. The failing statement still rejects.
+      guardClient(client);
       let broken = false;
       try {
         await client.query("BEGIN");
