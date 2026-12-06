@@ -3,6 +3,7 @@ import { getSettings, updateSettings } from "@/lib/localDb";
 import { applyOutboundProxyEnv } from "@/lib/network/outboundProxy";
 import { resetComboRotation } from "open-sse/services/combo.js";
 import bcrypt from "bcryptjs";
+import { isValidWebhookUrl } from "@/lib/notify/webhook.js";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -41,6 +42,15 @@ export async function PATCH(request) {
 
     // Strip protected secrets before any internal handling sets them
     for (const key of PROTECTED_SETTING_KEYS) delete body[key];
+
+    // Notification webhook: empty clears it, anything else must be an http(s) URL.
+    if (Object.prototype.hasOwnProperty.call(body, "notifyWebhookUrl")) {
+      const url = String(body.notifyWebhookUrl || "").trim();
+      if (url && !isValidWebhookUrl(url)) {
+        return NextResponse.json({ error: "The notification webhook must be an http(s) URL" }, { status: 400 });
+      }
+      body.notifyWebhookUrl = url;
+    }
 
     // If updating password, hash it
     if (body.newPassword) {
