@@ -262,6 +262,28 @@ describe.each(backends)("teams on $name", ({ name }) => {
     expect(await db.isMember(t.A, carol.id)).toBe(true);
   });
 
+  it("a failed groups lookup (groups unknown) keeps IdP memberships; an empty list removes them", async () => {
+    const { provisionSsoUser } = await import("@/lib/auth/ssoUsers.js");
+    const ident = (groups) => ({ provider: "oidc", subject: "sub-dave", username: "dave", email: "dave@x.io", emailVerified: true, name: "dave", groups });
+    const joined = await provisionSsoUser(ident(["/teams/a"]), {}, {});
+    expect(await db.isMember(t.A, joined.user.id)).toBe(true);
+    await provisionSsoUser(ident(null), {}, {});             // userinfo was down this time
+    expect(await db.isMember(t.A, joined.user.id)).toBe(true);
+    expect((await repo.getUserById(joined.user.id)).groups).toEqual(["/teams/a"]);
+    await provisionSsoUser(ident([]), {}, {});               // really no groups any more
+    expect(await db.isMember(t.A, joined.user.id)).toBe(false);
+  });
+
+  it("a switched-off key does not pick its team's accounts (also where key validation is skipped)", async () => {
+    const ctx = await import("@/sse/services/requestContext.js");
+    const teamOf = async (key) => ctx.withRequestContext(async () => ctx.getRequestContext().teamId)(chatReq(key, {}));
+    expect(await teamOf(t.keyA)).toBe(t.A);
+    await db.updateApiKey(t.keyAid, { isActive: false });
+    expect(await teamOf(t.keyA)).toBeNull();
+    await db.updateApiKey(t.keyAid, { isActive: true });
+    expect(await teamOf(t.keyA)).toBe(t.A);
+  });
+
   it("deleting a team switches its keys off and releases its accounts", async () => {
     expect((await teamRoute.DELETE(req("t-password", { method: "DELETE" }), params({ id: t.A }))).status).toBe(200);
     expect(await db.validateApiKey(t.keyA)).toBe(false);
