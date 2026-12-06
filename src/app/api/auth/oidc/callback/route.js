@@ -20,6 +20,24 @@ function clearOidcCookies(cookieStore) {
   cookieStore.delete("oidc_code_verifier");
 }
 
+// The verified id_token claims, with what userinfo adds when the groups claim is not in the token.
+// A failed userinfo call is "groups unknown", not "no groups".
+async function claimsWithGroups(payload, discovery, tokenData, groupsClaim) {
+  const needsUserinfo = payload[groupsClaim] === undefined && discovery.userinfo_endpoint && tokenData.access_token;
+  if (!needsUserinfo) return { claims: payload, groupsKnown: true };
+  try {
+    const res = await fetch(discovery.userinfo_endpoint, {
+      headers: { Authorization: `Bearer ${tokenData.access_token}` },
+      cache: "no-store",
+      signal: AbortSignal.timeout(5000),
+    });
+    const info = res.ok ? await res.json() : null;
+    // The id_token is the verified source: userinfo only fills what it lacks.
+    if (info?.sub === payload.sub) return { claims: { ...info, ...payload }, groupsKnown: true };
+  } catch { /* sign in anyway; the stored groups are kept, see below */ }
+  return { claims: payload, groupsKnown: false };
+}
+
 export async function GET(request) {
   const url = new URL(request.url);
   const error = url.searchParams.get("error");
@@ -76,24 +94,7 @@ export async function GET(request) {
 
     // Groups are often only in the userinfo response, not in the id_token.
     const settings = await getSettings();
-    let claims = payload;
-    let groupsKnown = true;
-    const groupsClaim = getAdminRules(settings).claim;
-    if (payload[groupsClaim] === undefined && discovery.userinfo_endpoint && tokenData.access_token) {
-      groupsKnown = false;
-      try {
-        const res = await fetch(discovery.userinfo_endpoint, {
-          headers: { Authorization: `Bearer ${tokenData.access_token}` },
-          cache: "no-store",
-          signal: AbortSignal.timeout(5000),
-        });
-        if (res.ok) {
-          const info = await res.json();
-          // The id_token is the verified source: userinfo only fills what it lacks.
-          if (info?.sub === payload.sub) { claims = { ...info, ...payload }; groupsKnown = true; }
-        }
-      } catch { /* sign in anyway; the stored groups are kept, see below */ }
-    }
+    const { claims, groupsKnown } = await claimsWithGroups(payload, discovery, tokenData, getAdminRules(settings).claim);
     // A failed userinfo call is "groups unknown", not "no groups": the person signs in with
     // the groups stored from their last sign-in instead of losing them.
     const provisioned = await provisionSsoUser(identityFromOidc(claims, settings, process.env, { groupsKnown }), settings);

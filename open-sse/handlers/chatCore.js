@@ -19,6 +19,7 @@ import { startRequest as startMetrics } from "@/lib/metrics/index.js";
 import { supportsGrokCliReasoningEffort } from "../config/grokCli.js";
 import { buildRequestDetail, extractRequestConfig } from "./chatCore/requestDetail.js";
 import { buildLogContext } from "./chatCore/logContext.js";
+import { saverStats, failureStatus } from "./chatCore/metricsArgs.js";
 import { handleForcedSSEToJson } from "./chatCore/sseToJsonHandler.js";
 import { handleNonStreamingResponse } from "./chatCore/nonStreamingHandler.js";
 import { handleStreamingResponse, buildOnStreamComplete } from "./chatCore/streamingHandler.js";
@@ -308,10 +309,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     }
   } else if (tokenSaverEnabled && headroomEnabled) log?.warn?.("HEADROOM", `skipped: ${headroomDiagnostics.reason || "compression unavailable"}${headroomDiagnostics.endpoint ? ` (${headroomDiagnostics.endpoint})` : ""}`);
 
-  metrics.recordSaver({
-    rtkBytesSaved: rtkStats ? rtkStats.bytesBefore - rtkStats.bytesAfter : 0,
-    headroomTokensSaved: headroomStats?.tokens_saved || 0,
-  });
+  metrics.recordSaver(saverStats(rtkStats, headroomStats));
 
   // Token-saver flags accumulator for the single "⚙" log line below.
   const xf = [];
@@ -448,7 +446,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     reqLogger.logTargetRequest(providerUrl, providerHeaders, finalBody);
   } catch (error) {
     trackPendingRequest(model, provider, connectionId, false, true);
-    metrics.finish({ status: error.name === "AbortError" ? 499 : HTTP_STATUS.BAD_GATEWAY, message: error.message });
+    metrics.finish({ status: failureStatus(error), message: error.message });
     appendRequestLog({ model, provider, connectionId, status: `FAILED ${error.name === "AbortError" ? 499 : HTTP_STATUS.BAD_GATEWAY}` }).catch(() => { });
     saveRequestDetail(buildRequestDetail({
       provider, model, connectionId,
