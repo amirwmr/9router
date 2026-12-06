@@ -21,6 +21,10 @@ export function getAdminRules(settings = {}, env = process.env) {
   return {
     users: [...new Set([...parseList(env.ADMIN_USERS), ...parseList(settings.adminUsers)])],
     groups: [...new Set([...parseList(env.ADMIN_GROUPS), ...parseList(settings.adminGroups)])],
+    // Matching the login name (preferred_username / SAML username). It is the identity
+    // provider's own login id; set ADMIN_MATCH_USERNAME=false to match verified e-mail
+    // addresses and groups only.
+    matchUsername: !/^(0|false|no|off)$/i.test(String(env.ADMIN_MATCH_USERNAME ?? settings.adminMatchUsername ?? "true")),
     claim: String(settings.groupsClaim || env.OIDC_GROUPS_CLAIM || DEFAULT_GROUPS_CLAIM).trim() || DEFAULT_GROUPS_CLAIM,
   };
 }
@@ -29,12 +33,20 @@ export function hasAdminRules(rules) {
   return rules.users.length > 0 || rules.groups.length > 0;
 }
 
+const stripSlashes = (g) => g.replace(/^\/+/, "");
+
+// What may identify an administrator: the login name (unless switched off), a group, and
+// the e-mail address ONLY when the identity provider said it is verified. An unverified
+// address is whatever the person typed; matching it would let them claim an admin's.
 export function matchesAdminRules(user, rules) {
-  const names = [user?.username, user?.email].map((v) => String(v || "").trim().toLowerCase()).filter(Boolean);
-  if (names.some((n) => rules.users.includes(n))) return true;
-  const groups = (user?.groups || []).map((g) => String(g).trim().toLowerCase());
-  // Keycloak sends "/team/admins"; accept the bare last segment as well.
-  return groups.some((g) => rules.groups.includes(g) || rules.groups.includes(g.replace(/^\/+/, "")));
+  const names = [];
+  if (rules.matchUsername !== false) names.push(user?.username);
+  if (user?.emailVerified) names.push(user?.email);
+  const wanted = names.map((v) => String(v || "").trim().toLowerCase()).filter(Boolean);
+  if (wanted.some((n) => rules.users.includes(n))) return true;
+  // Keycloak sends "/team/admins": compare the whole path, with or without the leading slash.
+  const ruleGroups = rules.groups.map(stripSlashes);
+  return (user?.groups || []).some((g) => ruleGroups.includes(stripSlashes(String(g).trim().toLowerCase())));
 }
 
 /**
@@ -50,11 +62,12 @@ export function effectiveRole(user, settings = {}, env = process.env) {
   return { role: "user", source: "default" };
 }
 
-// Groups from an id_token / userinfo claim or a SAML attribute: array, or one
-// comma/space separated string.
+// Groups from an id_token / userinfo claim or a SAML attribute: an array, or one
+// comma separated string. Never split on whitespace: group names contain spaces
+// ("Not Admins" must not become the group "Admins").
 export function readGroupsClaim(source, claim = DEFAULT_GROUPS_CLAIM) {
   const raw = source?.[claim];
   if (Array.isArray(raw)) return raw.map(String).filter(Boolean);
-  if (typeof raw === "string") return raw.split(/[,\s]+/).filter(Boolean);
+  if (typeof raw === "string") return raw.split(",").map((g) => g.trim()).filter(Boolean);
   return [];
 }

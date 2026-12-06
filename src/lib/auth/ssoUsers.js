@@ -1,23 +1,32 @@
 // Turns what an identity provider says about a person into a stored user.
 import { upsertSsoUser } from "@/lib/db/repos/usersRepo.js";
 import { getAdminRules, readGroupsClaim, effectiveRole } from "./roles.js";
-import { pickOidcDisplayName, pickOidcEmail } from "./oidc.js";
+import { pickOidcDisplayName, pickOidcEmail, isOidcEmailVerified } from "./oidc.js";
 import { pickSamlEmail, pickSamlDisplayName } from "./saml.js";
 
 function firstString(v) {
   return String(Array.isArray(v) ? v[0] : v ?? "").trim();
 }
 
-/** Normalised identity from OIDC claims (id_token merged over userinfo). */
-export function identityFromOidc(claims = {}, settings = {}, env = process.env) {
+/**
+ * Normalised identity from OIDC claims (id_token merged over userinfo).
+ * `groupsKnown: false` means the groups could not be fetched this time (userinfo failed):
+ * `groups` is then null, which keeps the stored groups instead of replacing them with [].
+ */
+export function identityFromOidc(claims = {}, settings = {}, env = process.env, { groupsKnown = true } = {}) {
   const rules = getAdminRules(settings, env);
+  const emailVerified = isOidcEmailVerified(claims);
+  const subject = firstString(claims.sub);
   return {
     provider: "oidc",
-    subject: firstString(claims.sub),
-    username: firstString(claims.preferred_username) || firstString(claims.email),
+    subject,
+    // Never the unverified address: the login name is the provider's own id, else a
+    // verified address, else the immutable subject.
+    username: firstString(claims.preferred_username) || (emailVerified ? firstString(claims.email) : "") || subject,
     email: pickOidcEmail(claims),
+    emailVerified,
     name: firstString(claims.name) || pickOidcDisplayName(claims),
-    groups: readGroupsClaim(claims, rules.claim),
+    groups: groupsKnown ? readGroupsClaim(claims, rules.claim) : null,
   };
 }
 
@@ -30,7 +39,9 @@ export function identityFromSaml(profile = {}, settings = {}, env = process.env)
     provider: "saml",
     subject: firstString(profile.nameID || profile.nameId) || email,
     username: firstString(profile.preferred_username || profile.username || profile.uid) || email,
+    // The assertion is signed (validateSamlResponse), so its attributes are the IdP's own.
     email,
+    emailVerified: !!email,
     name: pickSamlDisplayName(profile, settings),
     groups: readGroupsClaim(profile, groupsAttr),
   };
