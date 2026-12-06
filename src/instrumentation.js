@@ -17,5 +17,10 @@ export async function register() {
     const { startLeaderElection } = await import("@/lib/cluster/leader.js");
     startClusterEvents();
     startLeaderElection();
+
+    // Daily purge of old request logs (REQUEST_LOG_RETENTION_DAYS; leader only). Started
+    // here, not from the UI bootstrap, so it runs on a server that never renders a page.
+    const { startRequestLogRetention } = await import("@/lib/requestLog/retention.js");
+    startRequestLogRetention();
   }
 }
