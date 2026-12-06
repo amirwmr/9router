@@ -15,7 +15,6 @@ import { updateProviderCredentials, checkAndRefreshToken } from "../services/tok
 import { handleComboChat, getComboModelsFromData } from "open-sse/services/combo.js";
 import { getKeyAccessContext, enforceKeyAccessProvider } from "../services/keyAccess.js";
 import { assertPublicUrlResolved } from "@/shared/utils/ssrfGuard.js";
-import { withRequestContext, getRequestContext } from "../services/requestContext.js";
 
 /**
  * Handle web fetch (URL extraction) request for the SSE/Next.js server.
@@ -24,8 +23,6 @@ import { withRequestContext, getRequestContext } from "../services/requestContex
  * @param {Request} request
  */
 export async function handleFetch(request) {
-  // Entered from outside a request context (a route, a test): run again inside one.
-  if (!getRequestContext()) return withRequestContext(handleFetch)(request);
   let body;
   try {
     body = await request.json();
