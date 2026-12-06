@@ -10,28 +10,25 @@ function flavour(pathname) {
   return "openai";
 }
 
+// What the refusal says in each client's own dialect. `expired` is a key problem (401); a spent
+// token budget is "insufficient quota", anything else a rate limit.
+function errorKinds(gate) {
+  if (gate.kind === "expired") return { type: "invalid_request_error", code: "invalid_api_key", anthropic: "authentication_error", status: "UNAUTHENTICATED" };
+  if (gate.kind === "tokens") return { type: "insufficient_quota", code: "insufficient_quota", anthropic: "rate_limit_error", status: "RESOURCE_EXHAUSTED" };
+  return { type: "rate_limit_error", code: "rate_limit_exceeded", anthropic: "rate_limit_error", status: "RESOURCE_EXHAUSTED" };
+}
+
+function errorBody(kind, gate) {
+  const k = errorKinds(gate);
+  if (kind === "anthropic") return { type: "error", error: { type: k.anthropic, message: gate.message } };
+  if (kind === "gemini") return { error: { code: gate.status, message: gate.message, status: k.status } };
+  return { error: { message: gate.message, type: k.type, param: null, code: k.code } };
+}
+
 export function quotaErrorResponse(request, gate) {
   let pathname = "";
   try { pathname = new URL(request.url).pathname; } catch { /* keep "" */ }
-  const kind = flavour(pathname);
-  const expired = gate.kind === "expired";
-  const budget = gate.kind === "tokens";
-
-  let body;
-  if (kind === "anthropic") {
-    body = { type: "error", error: { type: expired ? "authentication_error" : "rate_limit_error", message: gate.message } };
-  } else if (kind === "gemini") {
-    body = { error: { code: gate.status, message: gate.message, status: expired ? "UNAUTHENTICATED" : "RESOURCE_EXHAUSTED" } };
-  } else {
-    body = {
-      error: {
-        message: gate.message,
-        type: expired ? "invalid_request_error" : budget ? "insufficient_quota" : "rate_limit_error",
-        param: null,
-        code: expired ? "invalid_api_key" : budget ? "insufficient_quota" : "rate_limit_exceeded",
-      },
-    };
-  }
+  const body = errorBody(flavour(pathname), gate);
 
   const headers = {
     "Content-Type": "application/json",
