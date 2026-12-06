@@ -55,6 +55,7 @@ docs/*
 !docs/MULTI_INSTANCE.md
 !docs/MULTI_USER.md
 !docs/KEY_QUOTAS.md
+!docs/KEY_REQUESTS.md
 test/*
 open-sse/test/*
 RM.vn.md
