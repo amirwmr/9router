@@ -3,6 +3,7 @@ import {
   getTeamById, updateTeam, deleteTeam, listMembers, listTeamConnections, getApiKeys,
 } from "@/lib/localDb";
 import { getTeamUsage } from "@/lib/db/repos/userUsageRepo.js";
+import { parseDays } from "@/lib/util/text.js";
 
 export const dynamic = "force-dynamic";
 
@@ -11,7 +12,7 @@ export async function GET(request, { params }) {
   const { id } = await params;
   const team = await getTeamById(id);
   if (!team) return NextResponse.json({ error: "Team not found" }, { status: 404 });
-  const days = Math.min(Math.max(parseInt(new URL(request.url).searchParams.get("days") || "30", 10) || 30, 0), 365);
+  const days = parseDays(new URL(request.url).searchParams.get("days"));
   const connections = (await listTeamConnections(id)).map((c) => ({
     id: c.id, provider: c.provider, name: c.displayName || c.name || c.email || c.id, isActive: c.isActive, testStatus: c.testStatus || null,
   }));

@@ -29,7 +29,7 @@ import { getProjectIdForConnection } from "open-sse/services/projectId.js";
 import { stripModelContextMarker } from "open-sse/utils/modelMarkers.js";
 import { getKeyAccessContext, enforceKeyAccess, filterAdapterModels } from "../services/keyAccess.js";
 import { resolveSmartChoice } from "../services/systemoneRouter.js";
-import { withRequestContext } from "../services/requestContext.js";
+import { withRequestContext, getRequestContext } from "../services/requestContext.js";
 import { teamNoAccountMessage } from "../services/teamAccess.js";
 
 /**
@@ -37,7 +37,9 @@ import { teamNoAccountMessage } from "../services/teamAccess.js";
  * Supports: OpenAI, Claude, Gemini, OpenAI Responses API formats
  * Format detection and translation handled by translator
  */
-async function handleChatImpl(request, clientRawRequest = null) {
+export async function handleChat(request, clientRawRequest = null) {
+  // Entered from outside a request context (a route, a test): run again inside one.
+  if (!getRequestContext()) return withRequestContext(handleChat)(request, clientRawRequest);
   let body;
   try {
     body = await request.json();
@@ -405,5 +407,3 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     return result.response;
   }
 }
-
-export const handleChat = withRequestContext(handleChatImpl);
