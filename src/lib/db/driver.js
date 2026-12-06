@@ -1,10 +1,24 @@
 import { ensureDirs, DATA_FILE } from "./paths.js";
 import { stripNullBytes } from "./helpers/nullBytes.js";
 import { wrapSqliteAsync } from "./adapters/asyncSqlite.js";
+import { redactDatabaseUrl } from "./redact.js";
 
 // Use global to survive Next.js dev hot-reload (module state resets on reload)
 if (!global._dbAdapter) global._dbAdapter = { instance: null, initPromise: null, logged: false };
 const state = global._dbAdapter;
+
+// PostgreSQL is opt-in: it is used only when DATABASE_URL is a postgres:// URL.
+// There is deliberately no fallback to SQLite when the connection fails, because
+// silently starting on an empty local file would split the data in two.
+export function getDatabaseUrl() {
+  const url = (process.env.DATABASE_URL || "").trim();
+  return /^postgres(ql)?:\/\//i.test(url) ? url : null;
+}
+
+async function createPostgres(url) {
+  const { createPostgresAdapter } = await import("./adapters/postgresAdapter.js");
+  return createPostgresAdapter(url);
+}
 
 async function tryBunSqlite() {
   // Bun runtime only — built-in, no install needed
@@ -63,7 +77,7 @@ async function trySqlJs() {
  *
  * SQLite stores TEXT as a NUL-terminated C string, so a bound string with an
  * embedded NUL is rejected by better-sqlite3 ("String contains null byte") and
- * silently truncated by node:sqlite. Values that carry raw bytes — a model id
+ * silently truncated by node:sqlite (PostgreSQL rejects it too). Values that carry raw bytes — a model id
  * or endpoint from the request, tool output, a diff — can contain one, and the
  * write then either aborts the flush worker or loses the tail without a
  * trace. Sanitising at the binding boundary covers every driver and every
@@ -84,20 +98,27 @@ function withNullByteSafeParams(adapter) {
 
 async function initAdapter() {
   ensureDirs();
-  // Order per runtime:
-  //   Bun:  bun:sqlite → sql.js
-  //   Node: better-sqlite3 → node:sqlite (≥22.5) → sql.js
-  let sync = await tryBunSqlite();
-  if (!sync) sync = await tryBetterSqlite();
-  if (!sync) sync = await tryNodeSqlite();
-  if (!sync) sync = await trySqlJs();
-  if (!sync) throw new Error("[DB] No SQLite driver available (bun/better/node/sql.js all failed)");
-  let adapter = wrapSqliteAsync(sync);
+  const pgUrl = getDatabaseUrl();
+  let adapter;
+  if (pgUrl) {
+    adapter = await createPostgres(pgUrl);
+  } else {
+    // Order per runtime:
+    //   Bun:  bun:sqlite → sql.js
+    //   Node: better-sqlite3 → node:sqlite (≥22.5) → sql.js
+    let sync = await tryBunSqlite();
+    if (!sync) sync = await tryBetterSqlite();
+    if (!sync) sync = await tryNodeSqlite();
+    if (!sync) sync = await trySqlJs();
+    if (!sync) throw new Error("[DB] No SQLite driver available (bun/better/node/sql.js all failed)");
+    adapter = wrapSqliteAsync(sync);
+  }
 
   adapter = withNullByteSafeParams(adapter);
 
   if (!state.logged) {
-    console.log(`[DB] Driver: ${adapter.driver} | file: ${DATA_FILE}`);
+    const where = pgUrl ? redactDatabaseUrl(pgUrl) : `file: ${DATA_FILE}`;
+    console.log(`[DB] Driver: ${adapter.driver} | ${where}`);
     state.logged = true;
   }
 
