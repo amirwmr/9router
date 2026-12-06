@@ -70,6 +70,7 @@ export {
 // Request details
 export {
   saveRequestDetail, getRequestDetails, getRequestDetailById, getDistinctProviders,
+  getDistinctApiKeys, getDistinctModels, getRequestLogStats, registerRequestLogObserver,
 } from "./repos/requestDetailsRepo.js";
 
 // Export/import full DB
