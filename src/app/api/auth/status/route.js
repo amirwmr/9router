@@ -4,12 +4,16 @@ import { getSettings } from "@/lib/localDb";
 import { isOidcConfigured } from "@/lib/auth/oidc";
 import { isSamlConfigured } from "@/lib/auth/saml.js";
 import { getDashboardAuthSession } from "@/lib/auth/dashboardSession";
+import { principalFromToken } from "@/lib/auth/principal";
+import { isPasswordLoginBlocked } from "@/lib/auth/passwordLogin";
 
 export async function GET() {
   try {
     const settings = await getSettings();
     const cookieStore = await cookies();
-    const session = await getDashboardAuthSession(cookieStore.get("auth_token")?.value);
+    const token = cookieStore.get("auth_token")?.value;
+    const session = await getDashboardAuthSession(token);
+    const principal = session ? await principalFromToken(token, settings) : null;
     const requireLogin = settings.requireLogin !== false;
     const authMode = settings.authMode || "password";
     const ssoType = settings.ssoType || "oidc";
@@ -38,7 +42,11 @@ export async function GET() {
       hasPassword: !!settings.password,
       displayName,
       loginMethod,
-      authenticated: !!session,
+      authenticated: !!session && (!!principal || requireLogin === false),
+      // "admin" or "user"; the password login and requireLogin=false are admin.
+      role: principal ? principal.role : (requireLogin === false ? "admin" : null),
+      userId: principal?.userId || null,
+      passwordLoginBlocked: isPasswordLoginBlocked(settings),
       oidcName: oidcName || null,
       oidcEmail: oidcEmail || null,
       oidcLogin: !!session?.oidc,
@@ -59,6 +67,9 @@ export async function GET() {
       displayName: "Password user",
       loginMethod: "Password",
       authenticated: false,
+      role: null,
+      userId: null,
+      passwordLoginBlocked: false,
       oidcName: null,
       oidcEmail: null,
       oidcLogin: false,
