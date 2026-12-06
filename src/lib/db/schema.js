@@ -3,7 +3,7 @@
 // pre-change safety backup in migrate.js: when the stored version is lower,
 // one lightweight DB backup is taken before applying schema changes. Forgetting
 // to bump only skips that backup — it does NOT break the additive auto-sync.
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 export const PRAGMA_SQL = `
 PRAGMA journal_mode = WAL;
@@ -87,8 +87,40 @@ export const TABLES = {
       // syncSchemaFromTables() on boot; existing rows read as unrestricted (0).
       accessRestricted: "INTEGER DEFAULT 0",
       accessAllow: "TEXT",
+      // Owner of the key (users.id). NULL = created by an administrator for the
+      // installation as a whole (every key that existed before multi-user).
+      ownerUserId: "TEXT",
+      // Earlier key strings of a rotated key. Not valid for authentication; kept so
+      // usage rows recorded under them stay attributed.
+      retiredKeys: "TEXT",
     },
-    indexes: ["CREATE INDEX IF NOT EXISTS idx_ak_key ON apiKeys(key)"],
+    indexes: [
+      "CREATE INDEX IF NOT EXISTS idx_ak_key ON apiKeys(key)",
+      "CREATE INDEX IF NOT EXISTS idx_ak_owner ON apiKeys(ownerUserId)",
+    ],
+  },
+  // People who signed in through OIDC or SAML. The password login is not a user:
+  // it stays the installation's break-glass administrator.
+  users: {
+    columns: {
+      id: "TEXT PRIMARY KEY",
+      provider: "TEXT NOT NULL",
+      subject: "TEXT NOT NULL",
+      username: "TEXT",
+      email: "TEXT",
+      name: "TEXT",
+      role: "TEXT NOT NULL DEFAULT 'user'",
+      // 1 = role was set by an administrator and is not recomputed from config.
+      roleLocked: "INTEGER DEFAULT 0",
+      disabled: "INTEGER DEFAULT 0",
+      idpGroups: "TEXT",
+      createdAt: "TEXT NOT NULL",
+      lastLoginAt: "TEXT",
+    },
+    indexes: [
+      "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_subject ON users(provider, subject)",
+      "CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)",
+    ],
   },
   combos: {
     columns: {
@@ -125,8 +157,12 @@ export const TABLES = {
       status: "TEXT",
       tokens: "TEXT",
       meta: "TEXT",
+      // Who made the request (resolved from the API key when the row is saved).
+      keyId: "TEXT",
+      userId: "TEXT",
     },
     indexes: [
+      "CREATE INDEX IF NOT EXISTS idx_uh_user ON usageHistory(userId)",
       "CREATE INDEX IF NOT EXISTS idx_uh_ts ON usageHistory(timestamp DESC)",
       "CREATE INDEX IF NOT EXISTS idx_uh_provider ON usageHistory(provider)",
       "CREATE INDEX IF NOT EXISTS idx_uh_model ON usageHistory(model)",

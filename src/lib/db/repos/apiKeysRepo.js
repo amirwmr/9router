@@ -13,12 +13,16 @@ function rowToKey(row) {
     isActive: row.isActive === 1 || row.isActive === true,
     createdAt: row.createdAt,
     access: keyAccessFromColumns(row.accessRestricted, row.accessAllow),
+    ownerUserId: row.ownerUserId || null,
   };
 }
 
-export async function getApiKeys() {
+/** All keys, or only those owned by `ownerUserId` when given. */
+export async function getApiKeys({ ownerUserId } = {}) {
   const db = await getAdapter();
-  const rows = await db.all(`SELECT * FROM apiKeys ORDER BY createdAt ASC`);
+  const rows = ownerUserId
+    ? await db.all(`SELECT * FROM apiKeys WHERE ownerUserId = ? ORDER BY createdAt ASC`, [ownerUserId])
+    : await db.all(`SELECT * FROM apiKeys ORDER BY createdAt ASC`);
   return rows.map(rowToKey);
 }
 
@@ -36,7 +40,7 @@ export async function getApiKeyByKey(key) {
   return rowToKey(row);
 }
 
-export async function createApiKey(name, machineId) {
+export async function createApiKey(name, machineId, { ownerUserId = null } = {}) {
   if (!machineId) throw new Error("machineId is required");
   const db = await getAdapter();
   const { generateApiKeyWithMachine } = await import("@/shared/utils/apiKey");
@@ -49,11 +53,12 @@ export async function createApiKey(name, machineId) {
     isActive: true,
     createdAt: new Date().toISOString(),
     access: { restricted: false, allow: [] },
+    ownerUserId,
   };
   const cols = keyAccessToColumns(KEY_ACCESS_UNRESTRICTED);
   await db.run(
-    `INSERT INTO apiKeys(id, key, name, machineId, isActive, createdAt, accessRestricted, accessAllow) VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
-    [apiKey.id, apiKey.key, apiKey.name, apiKey.machineId, 1, apiKey.createdAt, cols.accessRestricted, cols.accessAllow]
+    `INSERT INTO apiKeys(id, key, name, machineId, isActive, createdAt, accessRestricted, accessAllow, ownerUserId) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [apiKey.id, apiKey.key, apiKey.name, apiKey.machineId, 1, apiKey.createdAt, cols.accessRestricted, cols.accessAllow, ownerUserId]
   );
   return apiKey;
 }
@@ -68,8 +73,8 @@ export async function updateApiKey(id, data) {
     const merged = { ...rowToKey(row), ...data };
     const cols = keyAccessToColumns(merged.access);
     await db.run(
-      `UPDATE apiKeys SET key = ?, name = ?, machineId = ?, isActive = ?, accessRestricted = ?, accessAllow = ? WHERE id = ?`,
-      [merged.key, merged.name, merged.machineId, merged.isActive ? 1 : 0, cols.accessRestricted, cols.accessAllow, id]
+      `UPDATE apiKeys SET key = ?, name = ?, machineId = ?, isActive = ?, accessRestricted = ?, accessAllow = ?, ownerUserId = ? WHERE id = ?`,
+      [merged.key, merged.name, merged.machineId, merged.isActive ? 1 : 0, cols.accessRestricted, cols.accessAllow, merged.ownerUserId || null, id]
     );
     result = rowToKey(await db.get(`SELECT * FROM apiKeys WHERE id = ?`, [id]));
   });
@@ -87,4 +92,48 @@ export async function validateApiKey(key) {
   const row = await db.get(`SELECT isActive FROM apiKeys WHERE key = ?`, [key]);
   if (!row) return false;
   return row.isActive === 1 || row.isActive === true;
+}
+
+/**
+ * Replace the key string. The old string stops authenticating at once; it is kept in
+ * `retiredKeys` so usage rows recorded under it stay attributed to this key.
+ */
+export async function rotateApiKey(id, machineId) {
+  if (!machineId) throw new Error("machineId is required");
+  const db = await getAdapter();
+  const { generateApiKeyWithMachine } = await import("@/shared/utils/apiKey");
+  let result = null;
+  await db.transaction(async () => {
+    await db.lock("apiKeys");
+    const row = await db.get(`SELECT * FROM apiKeys WHERE id = ?`, [id]);
+    if (!row) return;
+    const retired = parseRetired(row.retiredKeys);
+    retired.push(row.key);
+    const fresh = generateApiKeyWithMachine(machineId).key;
+    await db.run(`UPDATE apiKeys SET key = ?, retiredKeys = ? WHERE id = ?`, [fresh, JSON.stringify(retired), id]);
+    result = rowToKey(await db.get(`SELECT * FROM apiKeys WHERE id = ?`, [id]));
+  });
+  return result;
+}
+
+function parseRetired(col) {
+  try {
+    const v = JSON.parse(col || "[]");
+    return Array.isArray(v) ? v : [];
+  } catch { return []; }
+}
+
+/** The current key string and every retired one, for matching usage rows. */
+export async function getKeyStringsOf(ownerUserId) {
+  const db = await getAdapter();
+  const rows = await db.all(`SELECT key, retiredKeys FROM apiKeys WHERE ownerUserId = ?`, [ownerUserId]);
+  return rows.flatMap((r) => [r.key, ...parseRetired(r.retiredKeys)]);
+}
+
+/** Who a presented key belongs to: { keyId, userId } or null for an unknown/legacy key. */
+export async function resolveKeyIdentity(key) {
+  if (!key) return null;
+  const db = await getAdapter();
+  const row = await db.get(`SELECT id, ownerUserId FROM apiKeys WHERE key = ?`, [key]);
+  return row ? { keyId: row.id, userId: row.ownerUserId || null } : null;
 }
