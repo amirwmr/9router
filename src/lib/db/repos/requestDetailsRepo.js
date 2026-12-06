@@ -6,6 +6,7 @@ import { buildLogRecord } from "../../requestLog/record.js";
 import { bodyStoreKind, putBodies, getBodies } from "../../requestLog/bodyStore.js";
 import { getQueueLimits, getRetentionDays, shouldScrubValues } from "../../requestLog/config.js";
 import { createHash } from "node:crypto";
+import { isSensitiveHeader } from "open-sse/utils/redact.js";
 
 const DEFAULT_MAX_RECORDS = 200;
 const DEFAULT_BATCH_SIZE = 20;
@@ -64,6 +65,14 @@ async function getObservabilityConfig() {
 }
 
 // ---- request log write path -------------------------------------------------------
+
+// Legacy helper kept for its test: removes (not masks) credential headers.
+function sanitizeHeaders(headers) {
+  if (!headers || typeof headers !== "object") return {};
+  return Object.fromEntries(Object.entries(headers).filter(([k]) => !isSensitiveHeader(k)));
+}
+
+export const __test__ = { sanitizeHeaders };
 
 const logObservers = new Set();
 
