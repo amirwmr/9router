@@ -53,6 +53,7 @@ docs/*
 !docs/ARCHITECTURE.md
 !docs/DATABASE.md
 !docs/MULTI_INSTANCE.md
+!docs/MULTI_USER.md
 test/*
 open-sse/test/*
 RM.vn.md
