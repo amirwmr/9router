@@ -58,9 +58,11 @@ function req(pathname, { method = "GET", token } = {}) {
   };
 }
 
+// Exact SSO sign-in steps only: /api/auth/{oidc,saml}/test are management routes.
 const PUBLIC_EXACT_OR_PREFIX = [
   "/api/health", "/api/init", "/api/locale", "/api/auth/login", "/api/auth/logout", "/api/auth/status",
-  "/api/auth/oidc", "/api/auth/saml", "/api/settings/require-login",
+  "/api/auth/oidc/start", "/api/auth/oidc/callback", "/api/auth/saml/start", "/api/auth/saml/acs", "/api/auth/saml/metadata",
+  "/api/settings/require-login",
 ];
 
 beforeEach(() => {
