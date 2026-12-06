@@ -1,5 +1,7 @@
 import { v4 as uuidv4 } from "uuid";
 import { getAdapter } from "../driver.js";
+import { limitsFromRow } from "../../quota/limits.js";
+import { writeLimits } from "./apiKeysRepo.js";
 import { getProviderConnections, updateProviderConnection, getProviderConnectionById } from "./connectionsRepo.js";
 
 function rowToTeam(row) {
@@ -10,6 +12,7 @@ function rowToTeam(row) {
     description: row.description || "",
     idpGroup: row.idpGroup || "",
     createdAt: row.createdAt,
+    limits: limitsFromRow(row),
   };
 }
 
@@ -57,6 +60,7 @@ export async function updateTeam(id, patch = {}) {
   }
   if (patch.description !== undefined) { sets.push("description = ?"); params.push(patch.description || null); }
   if (patch.idpGroup !== undefined) { sets.push("idpGroup = ?"); params.push(String(patch.idpGroup || "").trim() || null); }
+  if (patch.limits) await writeLimits(db, "teams", id, patch.limits, false);
   if (sets.length) {
     try {
       await db.run(`UPDATE teams SET ${sets.join(", ")} WHERE id = ?`, [...params, id]);

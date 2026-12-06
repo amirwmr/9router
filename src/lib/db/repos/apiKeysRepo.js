@@ -2,6 +2,7 @@ import { v4 as uuidv4 } from "uuid";
 import { getAdapter } from "../driver.js";
 import { keyAccessFromColumns, keyAccessToColumns } from "@/shared/utils/keyAccess.js";
 import { KEY_ACCESS_UNRESTRICTED } from "@/shared/constants/keyAccess.js";
+import { limitsFromRow, LIMIT_COLUMNS } from "../../quota/limits.js";
 
 function rowToKey(row) {
   if (!row) return null;
@@ -15,6 +16,7 @@ function rowToKey(row) {
     access: keyAccessFromColumns(row.accessRestricted, row.accessAllow),
     ownerUserId: row.ownerUserId || null,
     teamId: row.teamId || null,
+    limits: limitsFromRow(row, { withExpiry: true }),
   };
 }
 
@@ -80,9 +82,21 @@ export async function updateApiKey(id, data) {
       `UPDATE apiKeys SET key = ?, name = ?, machineId = ?, isActive = ?, accessRestricted = ?, accessAllow = ?, ownerUserId = ?, teamId = ? WHERE id = ?`,
       [merged.key, merged.name, merged.machineId, merged.isActive ? 1 : 0, cols.accessRestricted, cols.accessAllow, merged.ownerUserId || null, merged.teamId || null, id]
     );
+    if (data.limits) await writeLimits(db, "apiKeys", id, data.limits, true);
     result = rowToKey(await db.get(`SELECT * FROM apiKeys WHERE id = ?`, [id]));
   });
   return result;
+}
+
+// Write the limits present in `limits` (a null value clears one); others stay.
+export async function writeLimits(db, table, id, limits, withExpiry) {
+  const sets = [];
+  const params = [];
+  for (const [k, col] of Object.entries(LIMIT_COLUMNS)) {
+    if (Object.hasOwn(limits, k)) { sets.push(`${col} = ?`); params.push(limits[k]); }
+  }
+  if (withExpiry && Object.hasOwn(limits, "expiresAt")) { sets.push("expiresAt = ?"); params.push(limits.expiresAt); }
+  if (sets.length) await db.run(`UPDATE ${table} SET ${sets.join(", ")} WHERE id = ?`, [...params, id]);
 }
 
 export async function deleteApiKey(id) {
@@ -144,6 +158,6 @@ export async function getKeyStringsOf(ownerUserId) {
 export async function resolveKeyIdentity(key) {
   if (!key) return null;
   const db = await getAdapter();
-  const row = await db.get(`SELECT id, ownerUserId, teamId FROM apiKeys WHERE key = ?`, [key]);
-  return row ? { keyId: row.id, userId: row.ownerUserId || null, teamId: row.teamId || null } : null;
+  const row = await db.get(`SELECT id, name, ownerUserId, teamId, limitDaily, limitMonthly, limitTotal, limitRpm, limitConcurrent FROM apiKeys WHERE key = ?`, [key]);
+  return row ? { keyId: row.id, userId: row.ownerUserId || null, teamId: row.teamId || null, keyName: row.name, limits: limitsFromRow(row) } : null;
 }
