@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getRequestDetailById } from "@/lib/requestDetailsDb";
-import { resolveLogViewer, canViewLog } from "@/lib/requestLog/access";
+import { resolveLogViewer, canViewLog, canViewBodies } from "@/lib/requestLog/access";
 
 /**
  * GET /api/usage/request-details/<id>
@@ -15,6 +15,11 @@ export async function GET(request, { params }) {
     // Same answer for "missing" and "not yours": do not reveal other people's ids.
     if (!detail || !canViewLog(viewer, detail)) {
       return NextResponse.json({ error: "Not found" }, { status: 404 });
+    }
+    if (!canViewBodies(viewer)) {
+      for (const key of ["request", "providerRequest", "providerResponse", "response", "requestHeaders"]) {
+        if (detail[key] !== undefined) detail[key] = { redacted: true };
+      }
     }
     const headers = {};
     if (new URL(request.url).searchParams.get("download")) {
