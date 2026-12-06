@@ -9,6 +9,7 @@ import {
   validateSamlResponse,
 } from "@/lib/auth/saml.js";
 import { setDashboardAuthCookie } from "@/lib/auth/dashboardSession";
+import { identityFromSaml, provisionSsoUser } from "@/lib/auth/ssoUsers";
 import { checkLock, recordFail, recordSuccess, getClientIp } from "@/lib/auth/loginLimiter";
 
 export async function POST(request) {
@@ -51,15 +52,21 @@ export async function POST(request) {
     const samlEmail = pickSamlEmail(profile, settings) || null;
     const samlName = pickSamlDisplayName(profile, settings) || "SAML user";
 
+    const provisioned = await provisionSsoUser(identityFromSaml(profile, settings), settings);
+    if (provisioned.disabled) {
+      return NextResponse.redirect(new URL("/login?error=account_disabled", origin));
+    }
+
     await recordSuccess(ip);
 
     await setDashboardAuthCookie(cookieStore, request, {
       saml: true,
+      userId: provisioned.user.id,
       samlEmail,
       samlName,
     });
 
-    return NextResponse.redirect(new URL("/dashboard", origin));
+    return NextResponse.redirect(new URL(provisioned.role === "admin" ? "/dashboard" : "/dashboard/my", origin));
   } catch (error) {
     await recordFail(ip);
     return NextResponse.redirect(
