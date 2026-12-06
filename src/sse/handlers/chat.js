@@ -304,7 +304,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     }
 
     // A fallback happened only if there was a next account to fall back to.
-    if (accountFallbackPending) { recordFallback("account"); accountFallbackPending = false; }
+    if (accountFallbackPending) recordFallback("account");
 
     // Account selection shown in the unified "▶" line (acc:...)
     const refreshedCredentials = await checkAndRefreshToken(provider, credentials);

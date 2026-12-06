@@ -18,12 +18,19 @@ const ENDPOINTS = [
 
 export function normalizeEndpoint(path) {
   if (typeof path !== "string") return "other";
-  for (const [re, name] of ENDPOINTS) if (re.test(path)) return name;
-  return "other";
+  const hit = ENDPOINTS.find(([re]) => re.test(path));
+  return hit ? hit[1] : "other";
+}
+
+// "name[1m]" -> "name": a trailing bracketed context marker, found by scanning back from the end.
+function stripContextMarker(name) {
+  if (!name.endsWith("]")) return name;
+  const open = name.lastIndexOf("[");
+  return open === -1 || name.slice(open + 1, -1).includes("]") ? name : name.slice(0, open);
 }
 
 export function normalizeModel(model) {
-  const s = String(model || "unknown").trim().toLowerCase().replace(/\[[^\]]*\]$/, "").slice(0, 64);
+  const s = stripContextMarker(String(model || "unknown").trim().toLowerCase()).slice(0, 64);
   return s || "unknown";
 }
 
@@ -149,7 +156,7 @@ export function startRequest({ endpoint, provider, model, apiKey = null } = {}) 
     },
     /** For the non-stream paths that report through appendLog({status, tokens}). */
     finishFromLog(extra = {}) {
-      const code = parseInt(String(extra.status || "").replace(/^\D+/, ""), 10);
+      const code = Number.parseInt(String(extra.status || "").replace(/^\D+/, ""), 10);
       handle.finish({ status: Number.isInteger(code) ? code : 500, usage: extra.tokens || null });
     },
   };
