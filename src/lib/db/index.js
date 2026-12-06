@@ -36,7 +36,13 @@ export {
 // API keys
 export {
   getApiKeys, getApiKeyById, getApiKeyByKey, createApiKey, updateApiKey, deleteApiKey, validateApiKey,
+  rotateApiKey, getKeyStringsOf, resolveKeyIdentity,
 } from "./repos/apiKeysRepo.js";
+
+// Users (OIDC/SAML sign-ins)
+export {
+  getUserById, getUserBySubject, listUsers, countUsers, upsertSsoUser, updateUser,
+} from "./repos/usersRepo.js";
 
 // Combos
 export {
