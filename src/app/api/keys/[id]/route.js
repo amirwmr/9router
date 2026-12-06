@@ -2,6 +2,9 @@ import { NextResponse } from "next/server";
 import { deleteApiKey, getApiKeyById, updateApiKey, getTeamById, isMember } from "@/lib/localDb";
 import { validateKeyAccessInput } from "@/shared/utils/keyAccess.js";
 import { userScope } from "@/lib/auth/principal";
+import { validateLimitsInput } from "@/lib/quota/limits.js";
+import { validateLimitsInput } from "@/lib/quota/limits.js";
+import { getQuotaStatus } from "@/lib/db/repos/quotaRepo.js";
 
 // A person who is not an administrator reaches only their own keys; to them a key
 // owned by somebody else does not exist.
@@ -21,7 +24,7 @@ export async function GET(request, { params }) {
     if (!key) {
       return NextResponse.json({ error: "Key not found" }, { status: 404 });
     }
-    return NextResponse.json({ key });
+    return NextResponse.json({ key, quota: await getQuotaStatus("key", key.id, key.limits) });
   } catch (error) {
     console.log("Error fetching key:", error);
     return NextResponse.json({ error: "Failed to fetch key" }, { status: 500 });
@@ -44,13 +47,18 @@ async function switchChange(isActive, existing, scope) {
   return { data: { isActive } };
 }
 
-// The administrator-only part: allow-list, owner and team.
-async function adminChanges({ access, ownerUserId, teamId }) {
+// The administrator-only part: allow-list, limits, owner and team.
+async function adminChanges({ access, ownerUserId, teamId, limits }) {
   const data = {};
   if (access !== undefined) {
     const checked = validateKeyAccessInput(access);
     if (!checked.ok) return { status: 400, error: checked.error };
     data.access = checked.value;
+  }
+  if (limits !== undefined) {
+    const checked = validateLimitsInput(limits, { withExpiry: true });
+    if (!checked.ok) return { status: 400, error: checked.error };
+    data.limits = checked.value;
   }
   if (ownerUserId !== undefined) data.ownerUserId = ownerUserId || null;
   if (teamId !== undefined) {
@@ -72,7 +80,7 @@ export async function PUT(request, { params }) {
     const switched = await switchChange(body.isActive, existing, scope);
     if (switched.error) return fail(switched.status, switched.error);
 
-    const asksAdminFields = [body.access, body.ownerUserId, body.teamId].some((v) => v !== undefined);
+    const asksAdminFields = [body.access, body.ownerUserId, body.teamId, body.limits].some((v) => v !== undefined);
     if (asksAdminFields && scope) return fail(403, "Administrator access required");
     const admin = await adminChanges(body);
     if (admin.error) return fail(admin.status, admin.error);
