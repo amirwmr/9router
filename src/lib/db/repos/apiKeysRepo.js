@@ -91,12 +91,12 @@ export async function validateApiKey(key) {
   const db = await getAdapter();
   // A key stops working with its owner: a disabled person's keys are dead too.
   const row = await db.get(
-    `SELECT k.isActive AS active, u.disabled AS ownerDisabled
+    `SELECT k.isActive AS active, u.disabled AS ownerdisabled
        FROM apiKeys k LEFT JOIN users u ON u.id = k.ownerUserId WHERE k.key = ?`,
     [key]
   );
   if (!row) return false;
-  if (row.ownerDisabled === 1 || row.ownerDisabled === true) return false;
+  if (row.ownerdisabled === 1 || row.ownerdisabled === true) return false;
   return row.active === 1 || row.active === true;
 }
 
