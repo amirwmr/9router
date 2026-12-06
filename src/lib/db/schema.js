@@ -3,7 +3,7 @@
 // pre-change safety backup in migrate.js: when the stored version is lower,
 // one lightweight DB backup is taken before applying schema changes. Forgetting
 // to bump only skips that backup — it does NOT break the additive auto-sync.
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 export const PRAGMA_SQL = `
 PRAGMA journal_mode = WAL;
@@ -93,11 +93,38 @@ export const TABLES = {
       // Earlier key strings of a rotated key. Not valid for authentication; kept so
       // usage rows recorded under them stay attributed.
       retiredKeys: "TEXT",
+      // Team the key belongs to (teams.id). A key with a team can use only that team's
+      // provider connections (and the ones marked shared). NULL = no team.
+      teamId: "TEXT",
     },
     indexes: [
       "CREATE INDEX IF NOT EXISTS idx_ak_key ON apiKeys(key)",
       "CREATE INDEX IF NOT EXISTS idx_ak_owner ON apiKeys(ownerUserId)",
+      "CREATE INDEX IF NOT EXISTS idx_ak_team ON apiKeys(teamId)",
     ],
+  },
+  // A team owns provider connections (the connection carries teamId in its data) and has
+  // members; its keys can reach only its own connections.
+  teams: {
+    columns: {
+      id: "TEXT PRIMARY KEY",
+      name: "TEXT UNIQUE NOT NULL",
+      description: "TEXT",
+      // Optional identity-provider group whose members are kept in the team at sign-in.
+      idpGroup: "TEXT",
+      createdAt: "TEXT NOT NULL",
+    },
+  },
+  teamMembers: {
+    columns: {
+      teamId: "TEXT NOT NULL",
+      userId: "TEXT NOT NULL",
+      // "manual" (added by an administrator) or "idp" (follows the linked group)
+      source: "TEXT NOT NULL DEFAULT 'manual'",
+      createdAt: "TEXT NOT NULL",
+    },
+    primaryKey: "PRIMARY KEY (teamId, userId)",
+    indexes: ["CREATE INDEX IF NOT EXISTS idx_tm_user ON teamMembers(userId)"],
   },
   // People who signed in through OIDC or SAML. The password login is not a user:
   // it stays the installation's break-glass administrator.
@@ -160,9 +187,11 @@ export const TABLES = {
       // Who made the request (resolved from the API key when the row is saved).
       keyId: "TEXT",
       userId: "TEXT",
+      teamId: "TEXT",
     },
     indexes: [
       "CREATE INDEX IF NOT EXISTS idx_uh_user ON usageHistory(userId)",
+      "CREATE INDEX IF NOT EXISTS idx_uh_team ON usageHistory(teamId)",
       "CREATE INDEX IF NOT EXISTS idx_uh_ts ON usageHistory(timestamp DESC)",
       "CREATE INDEX IF NOT EXISTS idx_uh_provider ON usageHistory(provider)",
       "CREATE INDEX IF NOT EXISTS idx_uh_model ON usageHistory(model)",
