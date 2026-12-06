@@ -104,6 +104,13 @@ export function createDisconnectAwareStream(transformStream, streamController, o
   const writer = transformStream.writable.getWriter();
   let terminalEmitted = false;
 
+  // A client that disconnects (or an upstream that drops) mid-stream never reaches the
+  // transform's flush(): count what was used so far, once, so aborting is not a free pass
+  // past token budgets.
+  const settleUsage = (aborted) => {
+    try { transformStream.finalizeStream?.(aborted); } catch { /* accounting must never break the stream */ }
+  };
+
   // Emit a synthesized terminal payload (e.g. Responses response.failed + [DONE]) once
   const emitTerminal = (controller) => {
     if (terminalEmitted || !onAbortTerminal) return;
@@ -137,6 +144,7 @@ export function createDisconnectAwareStream(transformStream, streamController, o
         const msg0 = error?.message || "";
         const isControllerClosed = msg0.includes("already closed") || msg0.includes("Invalid state");
         if (!isControllerClosed) streamController.handleError(error);
+        settleUsage(true);
         reader.cancel().catch(() => {});
         writer.abort().catch(() => {});
 
@@ -170,6 +178,7 @@ export function createDisconnectAwareStream(transformStream, streamController, o
 
     cancel(reason) {
       streamController.handleDisconnect(reason || "cancelled");
+      settleUsage(true);
       reader.cancel();
       writer.abort();
     }
@@ -252,7 +261,11 @@ export function pipeWithDisconnect(providerResponse, transformStream, streamCont
     .pipeThrough(transformStream);
 
   return createDisconnectAwareStream(
-    { readable: transformedBody, writable: { getWriter: () => ({ abort: () => Promise.resolve() }) } },
+    {
+      readable: transformedBody,
+      writable: { getWriter: () => ({ abort: () => Promise.resolve() }) },
+      finalizeStream: transformStream.finalizeStream,
+    },
     wrappedController,
     onAbortTerminal ? () => onAbortTerminal(abortMessage) : null
   );
