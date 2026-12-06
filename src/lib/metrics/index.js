@@ -48,19 +48,30 @@ export function upstreamErrorKind(status, message = "") {
   return "other";
 }
 
-async function resolveKeyLabel(apiKey) {
-  if (!apiKey) return "none";
+// The key's name and its team's name, for the opt-in `key` / `team` labels.
+async function resolveKeyLabels(apiKey) {
+  if (!apiKey) return { key: "none", team: "none" };
   const hit = keyCache.get(apiKey);
-  if (hit && Date.now() - hit.at < KEY_CACHE_TTL_MS) return hit.label;
-  let label = "unknown";
+  if (hit && Date.now() - hit.at < KEY_CACHE_TTL_MS) return hit.labels;
+  const labels = { key: "unknown", team: "none" };
   try {
     const { getApiKeyByKey } = await import("@/lib/localDb");
     const row = await getApiKeyByKey(apiKey);
-    if (row) label = String(row.name || row.id || "unknown").slice(0, 64);
+    if (row) {
+      labels.key = String(row.name || row.id || "unknown").slice(0, 64);
+      if (row.teamId) {
+        labels.team = String(row.teamId).slice(0, 64);
+        try {
+          const { getTeamById } = await import("@/lib/db/repos/teamsRepo.js");
+          const team = await getTeamById(row.teamId);
+          if (team?.name) labels.team = String(team.name).slice(0, 64);
+        } catch { /* the id is label enough */ }
+      }
+    }
   } catch { /* keep "unknown" */ }
   if (keyCache.size > 1000) keyCache.clear();
-  keyCache.set(apiKey, { label, at: Date.now() });
-  return label;
+  keyCache.set(apiKey, { labels, at: Date.now() });
+  return labels;
 }
 
 const NOOP = Object.freeze({
@@ -122,11 +133,11 @@ export function startRequest({ endpoint, provider, model, apiKey = null } = {}) 
       run(() => {
         const seconds = (durationMs ?? Date.now() - startedAt) / 1000;
         const cls = statusClass(status);
-        const emit = (key) => {
-          m.requests.inc({ ...labels, status_class: cls, ...(key ? { key } : {}) });
-          if (usage) recordTokens(m, labels, usage, key);
+        const emit = (who) => {
+          m.requests.inc({ ...labels, status_class: cls, ...(who || {}) });
+          if (usage) recordTokens(m, labels, usage, who);
         };
-        if (m.keyLabels) resolveKeyLabel(apiKey).then((k) => run(() => emit(k)));
+        if (m.keyLabels) resolveKeyLabels(apiKey).then((who) => run(() => emit(who)));
         else emit(null);
         m.duration.observe({ provider: labels.provider, model: labels.model, stream: String(isStream) }, seconds);
         const ttfb = ttftMs ?? ttfbMs;
@@ -145,7 +156,7 @@ export function startRequest({ endpoint, provider, model, apiKey = null } = {}) 
   return handle;
 }
 
-function recordTokens(m, labels, usage, key) {
+function recordTokens(m, labels, usage, who) {
   const num = (v) => (Number.isFinite(Number(v)) ? Math.max(0, Number(v)) : 0);
   const cacheRead = num(usage.cached_tokens ?? usage.cache_read_input_tokens ?? usage.prompt_tokens_details?.cached_tokens);
   const cacheCreate = num(usage.cache_creation_input_tokens ?? usage.prompt_tokens_details?.cache_creation_tokens);
@@ -156,7 +167,7 @@ function recordTokens(m, labels, usage, key) {
   } else {
     input = Math.max(0, num(usage.prompt_tokens ?? usage.input_tokens) - cacheRead - cacheCreate); // OpenAI shape: cache-inclusive
   }
-  const base = { provider: labels.provider, model: labels.model, ...(key ? { key } : {}) };
+  const base = { provider: labels.provider, model: labels.model, ...(who || {}) };
   for (const [type, n] of [["input", input], ["output", output], ["cache_read", cacheRead], ["cache_creation", cacheCreate]]) {
     if (n > 0) m.tokens.inc({ ...base, type }, n);
   }
@@ -165,6 +176,29 @@ function recordTokens(m, labels, usage, key) {
 export function recordFallback(type) {
   if (!isMetricsEnabled()) return;
   try { getMetrics().fallbacks.inc({ type: type === "combo" ? "combo" : "account" }); } catch { /* ignore */ }
+}
+
+const REJECTION_REASONS = new Set(["auth", "key_access", "team", "quota"]);
+const QUOTA_LIMITS = new Set(["dailyTokens", "monthlyTokens", "totalTokens", "rpm", "maxConcurrent"]);
+
+/**
+ * A request refused before it reached an upstream. `reason` is one of auth, key_access,
+ * team, quota; any other value is ignored so the label set stays closed. `endpoint` is
+ * the request path (normalised like the request counter).
+ */
+export function recordRejection(reason, endpoint) {
+  if (!isMetricsEnabled() || !REJECTION_REASONS.has(reason)) return;
+  try { getMetrics().rejected.inc({ endpoint: normalizeEndpoint(endpoint), reason }); } catch { /* ignore */ }
+}
+
+/** A limit refusal: which limit and whose (key or team). Also counts as a `quota` rejection. */
+export function recordQuotaRejection({ limit, scope, endpoint } = {}) {
+  if (!isMetricsEnabled()) return;
+  try {
+    const m = getMetrics();
+    if (QUOTA_LIMITS.has(limit)) m.quotaRejections.inc({ limit, scope: scope === "team" ? "team" : "key" });
+  } catch { /* ignore */ }
+  recordRejection("quota", endpoint);
 }
 
 export async function renderMetrics() {

@@ -7,11 +7,18 @@ import { getApiKeyByKey } from "@/lib/db/repos/apiKeysRepo.js";
 import { extractClientApiKey } from "./clientKey.js";
 import { enforceQuotas } from "@/lib/quota/enforce.js";
 import { quotaErrorResponse } from "@/lib/quota/responses.js";
+import { recordRejection, recordQuotaRejection } from "@/lib/metrics/index.js";
 
 const als = new AsyncLocalStorage();
 
 export function getRequestContext() {
   return als.getStore() || null;
+}
+
+/** Count a request refused before dispatch (metrics reason: auth, key_access, team, quota) and pass the response on. */
+export function rejected(reason, response) {
+  recordRejection(reason, getRequestContext()?.endpoint);
+  return response;
 }
 
 /**
@@ -30,7 +37,10 @@ export function connectionVisibleToTeam(connection, teamId) {
 export async function buildRequestContext(request) {
   const apiKey = extractClientApiKey(request);
   const key = apiKey ? await getApiKeyByKey(apiKey) : null;
+  let endpoint = null;
+  try { endpoint = new URL(request.url).pathname; } catch { /* no URL: unlabelled */ }
   return {
+    endpoint,
     apiKey,
     key,
     keyId: key?.id || null,
@@ -69,7 +79,11 @@ export function withRequestContext(handler) {
   return async function withContext(request, ...rest) {
     const ctx = await buildRequestContext(request);
     const gate = await enforceQuotas(ctx);
-    if (!gate.ok) return quotaErrorResponse(request, gate);
+    if (!gate.ok) {
+      if (gate.kind === "expired") recordRejection("auth", ctx.endpoint);
+      else recordQuotaRejection({ limit: gate.limitKey, scope: gate.scope, endpoint: ctx.endpoint });
+      return quotaErrorResponse(request, gate);
+    }
     let response;
     try {
       response = await als.run(ctx, () => handler(request, ...rest));

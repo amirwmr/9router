@@ -15,7 +15,7 @@ import { updateProviderCredentials, checkAndRefreshToken } from "../services/tok
 import { handleComboChat, getComboModelsFromData } from "open-sse/services/combo.js";
 import { getKeyAccessContext, enforceKeyAccessProvider } from "../services/keyAccess.js";
 import { assertPublicUrlResolved } from "@/shared/utils/ssrfGuard.js";
-import { withRequestContext } from "../services/requestContext.js";
+import { withRequestContext, rejected } from "../services/requestContext.js";
 
 /**
  * Handle web fetch (URL extraction) request for the SSE/Next.js server.
@@ -54,12 +54,12 @@ async function handleFetchImpl(request) {
   if (settings.requireApiKey) {
     if (!apiKey) {
       log.warn("AUTH", "Missing API key (requireApiKey=true)");
-      return errorResponse(HTTP_STATUS.UNAUTHORIZED, "Missing API key");
+      return rejected("auth", errorResponse(HTTP_STATUS.UNAUTHORIZED, "Missing API key"));
     }
     const valid = await isValidApiKey(apiKey);
     if (!valid) {
       log.warn("AUTH", "Invalid API key (requireApiKey=true)");
-      return errorResponse(HTTP_STATUS.UNAUTHORIZED, "Invalid API key");
+      return rejected("auth", errorResponse(HTTP_STATUS.UNAUTHORIZED, "Invalid API key"));
     }
   }
 

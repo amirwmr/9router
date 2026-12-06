@@ -141,6 +141,16 @@ export function isLocalRequest(request) {
   return true;
 }
 
+// Count a request refused here before any handler ran (metrics are opt-in: nothing is
+// loaded unless METRICS_ENABLED=true, and a failure never changes the answer).
+async function noteRejection(reason, pathname) {
+  if (String(process.env.METRICS_ENABLED || "").toLowerCase() !== "true") return;
+  try {
+    const { recordRejection } = await import("@/lib/metrics/index.js");
+    recordRejection(reason, pathname);
+  } catch { /* metrics must never break a request */ }
+}
+
 function isPublicLlmApi(pathname) {
   return PUBLIC_PREFIXES.some((p) => pathname === p || pathname.startsWith(`${p}/`));
 }
@@ -232,6 +242,7 @@ export async function proxy(request) {
 
   if (isPublicLlmApi(pathname)) {
     if (await canAccessPublicLlmApi(request)) return NextResponse.next();
+    await noteRejection("auth", pathname);
     return NextResponse.json({ error: "API key required for remote API access" }, { status: 401 });
   }
 

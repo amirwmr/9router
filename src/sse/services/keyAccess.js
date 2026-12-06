@@ -34,6 +34,7 @@ import {
 import { errorResponse } from "open-sse/utils/error.js";
 import { HTTP_STATUS } from "open-sse/config/runtimeConfig.js";
 import * as log from "../utils/logger.js";
+import { rejected } from "./requestContext.js";
 
 const lower = (s) => String(s).toLowerCase();
 const canonicalModel = (provider, model) => lower(`${provider}/${model}`);
@@ -92,7 +93,7 @@ async function isModelStringAllowed(ctx, requested) {
 
 export function keyAccessDeniedResponse(ctx, requested) {
   log.warn("AUTH", `key-access: key "${ctx.keyName}" denied "${requested}"`);
-  return errorResponse(HTTP_STATUS.FORBIDDEN, keyAccessDeniedMessage(requested));
+  return rejected("key_access", errorResponse(HTTP_STATUS.FORBIDDEN, keyAccessDeniedMessage(requested)));
 }
 
 /**

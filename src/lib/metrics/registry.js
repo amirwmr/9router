@@ -22,7 +22,9 @@ export function isKeyLabelsEnabled(env = process.env) {
 function build() {
   const registry = new client.Registry();
   const keyLabels = isKeyLabelsEnabled();
-  const key = keyLabels ? ["key"] : [];
+  // Per-key and per-team series are opt-in (METRICS_KEY_LABELS=true): names are
+  // administrator-chosen, but the number of keys is not bounded by the gateway.
+  const key = keyLabels ? ["key", "team"] : [];
   const reg = [registry];
 
   client.collectDefaultMetrics({ register: registry });
@@ -72,6 +74,18 @@ function build() {
     activeStreams: new client.Gauge({
       name: "ninerouter_active_streams",
       help: "Streaming responses currently open.",
+      registers: reg,
+    }),
+    rejected: new client.Counter({
+      name: "ninerouter_rejected_requests_total",
+      help: "Requests refused before any upstream was called. reason: auth (missing, invalid or expired key), key_access (model not allowed for the key), team (the key's team has no account), quota (a key or team limit).",
+      labelNames: ["endpoint", "reason"],
+      registers: reg,
+    }),
+    quotaRejections: new client.Counter({
+      name: "ninerouter_quota_rejections_total",
+      help: "Requests refused by a key or team limit. limit: dailyTokens, monthlyTokens, totalTokens, rpm, maxConcurrent; scope: key or team.",
+      labelNames: ["limit", "scope"],
       registers: reg,
     }),
     saverBytes: new client.Counter({

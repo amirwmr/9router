@@ -15,7 +15,7 @@ import { updateProviderCredentials, checkAndRefreshToken } from "../services/tok
 
 const NO_AUTH_VIDEO_PROVIDERS = new Set(["veoaifree-web"]);
 import * as log from "../utils/logger.js";
-import { withRequestContext } from "../services/requestContext.js";
+import { withRequestContext, rejected } from "../services/requestContext.js";
 
 // Video generation is xAI-only today; requests without a provider prefix
 // (bare model id, or multipart bodies we deliberately don't parse) land here.
@@ -49,9 +49,9 @@ async function requireValidApiKey(request) {
   const apiKey = extractApiKey(request);
   const settings = await getSettings();
   if (settings.requireApiKey) {
-    if (!apiKey) return errorResponse(HTTP_STATUS.UNAUTHORIZED, "Missing API key");
+    if (!apiKey) return rejected("auth", errorResponse(HTTP_STATUS.UNAUTHORIZED, "Missing API key"));
     const valid = await isValidApiKey(apiKey);
-    if (!valid) return errorResponse(HTTP_STATUS.UNAUTHORIZED, "Invalid API key");
+    if (!valid) return rejected("auth", errorResponse(HTTP_STATUS.UNAUTHORIZED, "Invalid API key"));
   }
   return null;
 }

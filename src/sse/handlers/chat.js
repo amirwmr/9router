@@ -29,7 +29,7 @@ import { getProjectIdForConnection } from "open-sse/services/projectId.js";
 import { stripModelContextMarker } from "open-sse/utils/modelMarkers.js";
 import { getKeyAccessContext, enforceKeyAccess, filterAdapterModels } from "../services/keyAccess.js";
 import { resolveSmartChoice } from "../services/systemoneRouter.js";
-import { withRequestContext } from "../services/requestContext.js";
+import { withRequestContext, rejected } from "../services/requestContext.js";
 import { teamNoAccountMessage } from "../services/teamAccess.js";
 import { getClientIp } from "@/lib/auth/loginLimiter.js";
 import { recordFallback } from "@/lib/metrics/index.js";
@@ -85,12 +85,12 @@ async function handleChatImpl(request, clientRawRequest = null) {
   if (settings.requireApiKey) {
     if (!apiKey) {
       log.warn("AUTH", "Missing API key (requireApiKey=true)");
-      return errorResponse(HTTP_STATUS.UNAUTHORIZED, "Missing API key");
+      return rejected("auth", errorResponse(HTTP_STATUS.UNAUTHORIZED, "Missing API key"));
     }
     const valid = await isValidApiKey(apiKey);
     if (!valid) {
       log.warn("AUTH", "Invalid API key (requireApiKey=true)");
-      return errorResponse(HTTP_STATUS.UNAUTHORIZED, "Invalid API key");
+      return rejected("auth", errorResponse(HTTP_STATUS.UNAUTHORIZED, "Invalid API key"));
     }
   }
 
@@ -301,7 +301,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
         const teamMessage = await teamNoAccountMessage(provider);
         if (teamMessage) {
           log.warn("AUTH", teamMessage);
-          return errorResponse(HTTP_STATUS.FORBIDDEN, teamMessage);
+          return rejected("team", errorResponse(HTTP_STATUS.FORBIDDEN, teamMessage));
         }
         log.warn("AUTH", `No active credentials for provider: ${provider}`);
         return errorResponse(HTTP_STATUS.NOT_FOUND, `No active credentials for provider: ${provider}`);
