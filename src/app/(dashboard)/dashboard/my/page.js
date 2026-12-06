@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Card, Button, Input, Badge } from "@/shared/components";
+import { Card, Button, Input, Badge, Select } from "@/shared/components";
 import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
 
 function maskKey(key) {
@@ -17,15 +17,20 @@ export default function MyPage() {
   const [error, setError] = useState("");
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
+  const [teamId, setTeamId] = useState("");
   const [fresh, setFresh] = useState(null); // { id, key } shown right after create / rotate
   const { copy } = useCopyToClipboard(2000);
 
-  const load = useCallback(async () => {
-    const res = await fetch("/api/me", { cache: "no-store" });
-    if (!res.ok) { setError("Could not load your account."); return; }
-    setMe(await res.json());
-  }, []);
-  useEffect(() => { load(); }, [load]);
+  const [tick, setTick] = useState(0);
+  const load = useCallback(() => setTick((t) => t + 1), []);
+  useEffect(() => {
+    let alive = true;
+    fetch("/api/me", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error("Could not load your account."))))
+      .then((data) => { if (alive) setMe(data); })
+      .catch((e) => { if (alive) setError(e.message); });
+    return () => { alive = false; };
+  }, [tick]);
 
   const call = async (url, init) => {
     setBusy(true);
@@ -45,7 +50,7 @@ export default function MyPage() {
 
   const create = async () => {
     if (!name.trim()) return;
-    const data = await call("/api/keys", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: name.trim() }) });
+    const data = await call("/api/keys", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: name.trim(), ...(teamId ? { teamId } : {}) }) });
     if (data) { setFresh({ id: data.id, key: data.key }); setName(""); load(); }
   };
   const rotate = async (id) => {
@@ -80,6 +85,15 @@ export default function MyPage() {
 
       {error && <p className="text-sm text-red-500">{error}</p>}
 
+      {me.teams.map((t) => (
+        <Card key={t.id} title={`Team ${t.name}`} subtitle={t.description || `${t.memberCount} member(s)`}>
+          <div className="text-sm text-text-muted">
+            Accounts: {Object.keys(t.providers).length ? Object.entries(t.providers).map(([p, n]) => `${n} × ${p}`).join(", ") : "none assigned yet"}.
+            {" "}Team usage, last 30 days: {fmt(t.usage.totals.requests)} requests, {fmt(t.usage.totals.promptTokens)} input / {fmt(t.usage.totals.completionTokens)} output tokens.
+          </div>
+        </Card>
+      ))}
+
       {fresh && (
         <Card title="Your new key" subtitle="Copy it now. It is shown here only until you leave this page.">
           <div className="flex items-center gap-2">
@@ -99,6 +113,7 @@ export default function MyPage() {
                 <div className="text-sm font-medium">{k.name}</div>
                 <code className="text-xs text-text-muted font-mono">{maskKey(k.key)}</code>
               </div>
+              {k.teamId && <span className="text-xs text-text-muted">{(me.teams.find((t) => t.id === k.teamId) || {}).name || "team"}</span>}
               <Badge>{k.isActive ? "active" : "disabled"}</Badge>
               <Button size="xs" variant="outline" disabled={busy} onClick={() => toggle(k)}>{k.isActive ? "Disable" : "Enable"}</Button>
               <Button size="xs" variant="outline" disabled={busy} onClick={() => rotate(k.id)}>Rotate</Button>
@@ -109,6 +124,9 @@ export default function MyPage() {
         {me.selfService ? (
           <div className="flex items-end gap-2 mt-4">
             <Input label="New key name" value={name} onChange={(e) => setName(e.target.value)} placeholder="laptop, ci, …" />
+            {me.teams.length > 1 && (
+              <Select label="Team" value={teamId} onChange={(e) => setTeamId(e.target.value)} placeholder="Choose…" options={me.teams.map((t) => ({ value: t.id, label: t.name }))} />
+            )}
             <Button disabled={busy || !name.trim()} onClick={create}>Create key</Button>
           </div>
         ) : (
