@@ -11,6 +11,7 @@ import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { refreshAndUpdateCredentials } from "@/app/api/usage/[connectionId]/route.js";
 import { QUOTA_AUTOPING_CONFIG } from "@/shared/constants/config";
 import { getDuePingSlot, normalizePingSchedule } from "@/shared/services/quotaPingSchedule";
+import { registerLeaderJob, unregisterLeaderJob } from "@/lib/cluster/leader.js";
 
 const C = QUOTA_AUTOPING_CONFIG;
 const CLAUDE_PING_URL = "https://api.anthropic.com/v1/messages?beta=true";
@@ -330,7 +331,7 @@ export async function runQuotaAutoPingTick(deps = createDefaultDeps(), state = g
   }
 }
 
-export function startQuotaAutoPing() {
+function beginAutoPing() {
   if (g.interval) return;
   console.log("[AutoPing] scheduler started");
   runQuotaAutoPingTick().catch(() => {});
@@ -338,11 +339,22 @@ export function startQuotaAutoPing() {
   if (g.interval.unref) g.interval.unref();
 }
 
-export function stopQuotaAutoPing() {
+function endAutoPing() {
   if (!g.interval) return;
   clearInterval(g.interval);
   g.interval = null;
   console.log("[AutoPing] scheduler stopped");
+}
+
+// With several instances on one PostgreSQL only the elected leader pings; on SQLite
+// (single instance) this starts immediately.
+export function startQuotaAutoPing() {
+  registerLeaderJob("quota-auto-ping", { start: beginAutoPing, stop: endAutoPing });
+}
+
+export function stopQuotaAutoPing() {
+  unregisterLeaderJob("quota-auto-ping");
+  endAutoPing();
 }
 
 // An opted-in account or a single enabled schedule is enough to need the scheduler.
