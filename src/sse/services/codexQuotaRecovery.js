@@ -13,6 +13,7 @@ import { getProviderConnections, updateProviderConnection } from "@/lib/localDb"
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { isModelLockActive, buildClearModelLocksUpdate } from "open-sse/services/accountFallback.js";
 import { getCodexUsage } from "open-sse/services/usage.js";
+import { getRequestContext, connectionVisibleToTeam } from "./requestContext.js";
 import { refreshAndUpdateCredentials } from "@/app/api/usage/[connectionId]/route.js";
 import * as log from "../utils/logger.js";
 
@@ -72,7 +73,11 @@ export async function recoverCodexRateLimitLocks(providerId, model) {
   if (providerId !== "codex") return false;
 
   try {
-    const connections = await getProviderConnections({ provider: providerId, isActive: true });
+    // Only accounts the calling team may use: a team's request must not cause probes with
+    // (or clear the locks of) another team's accounts.
+    const teamId = getRequestContext()?.teamId || null;
+    const connections = (await getProviderConnections({ provider: providerId, isActive: true }))
+      .filter((conn) => connectionVisibleToTeam(conn, teamId));
     const now = Date.now();
     for (const [id, probedAt] of probeTimes) {
       if (now - probedAt >= PROBE_TTL_MS) probeTimes.delete(id);
