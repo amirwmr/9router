@@ -1,3 +1,4 @@
+import { withRequestContext } from "@/sse/services/requestContext.js";
 import { handleImageGeneration } from "@/sse/handlers/imageGeneration.js";
 
 export async function OPTIONS() {
@@ -12,5 +13,5 @@ export async function OPTIONS() {
 
 /** POST /v1/images/generations - OpenAI-compatible image generation endpoint */
 export async function POST(request) {
-  return await handleImageGeneration(request);
+  return await withRequestContext(handleImageGeneration)(request);
 }

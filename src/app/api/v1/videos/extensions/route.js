@@ -1,3 +1,4 @@
+import { withRequestContext } from "@/sse/services/requestContext.js";
 import { handleVideoCreate } from "@/sse/handlers/videoGeneration.js";
 
 export async function OPTIONS() {
@@ -12,5 +13,5 @@ export async function OPTIONS() {
 
 /** POST /v1/videos/extensions - async video extension (xAI Grok Imagine) */
 export async function POST(request) {
-  return await handleVideoCreate(request, "extensions");
+  return await withRequestContext(handleVideoCreate)(request, "extensions");
 }

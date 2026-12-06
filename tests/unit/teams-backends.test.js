@@ -60,9 +60,9 @@ describe.each(backends)("teams on $name", ({ name }) => {
     db = await import("@/lib/db/index.js");
     repo = await import("@/lib/db/repos/usersRepo.js");
     adapter = await (await import("@/lib/db/driver.js")).getAdapter();
-    ({ handleChat } = await import("@/sse/handlers/chat.js"));
-    ({ getProviderCredentials } = await import("@/sse/services/auth.js"));
     const ctx = await import("@/sse/services/requestContext.js");
+    handleChat = ctx.withRequestContext((await import("@/sse/handlers/chat.js")).handleChat);
+    ({ getProviderCredentials } = await import("@/sse/services/auth.js"));
     // Runs `fn(excludeSet)` as the key would, inside the request context.
     wrapped = (key) => ctx.withRequestContext(async (_r, fn) => fn())(chatReq(key, {}), async () => null);
     teamsRoute = await import("@/app/api/teams/route.js");
