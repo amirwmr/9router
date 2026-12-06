@@ -7,19 +7,21 @@ export const dynamic = "force-dynamic";
 export async function GET(request) {
   const status = new URL(request.url).searchParams.get("status") || undefined;
   const list = await listKeyRequests({ status });
-  const users = new Map();
-  const teams = new Map();
-  const out = [];
-  for (const r of list) {
-    if (!users.has(r.userId)) users.set(r.userId, await getUserById(r.userId));
-    if (r.teamId && !teams.has(r.teamId)) teams.set(r.teamId, await getTeamById(r.teamId));
+  // Each person and team is read once, however many requests name them.
+  const userIds = [...new Set(list.map((r) => r.userId))];
+  const teamIds = [...new Set(list.map((r) => r.teamId).filter(Boolean))];
+  const [users, teams] = await Promise.all([
+    Promise.all(userIds.map((id) => getUserById(id))).then((rows) => new Map(userIds.map((id, i) => [id, rows[i]]))),
+    Promise.all(teamIds.map((id) => getTeamById(id))).then((rows) => new Map(teamIds.map((id, i) => [id, rows[i]]))),
+  ]);
+  const out = list.map((r) => {
     const u = users.get(r.userId);
-    out.push({
+    return {
       ...r,
       userName: u?.name || u?.username || r.userId,
       userEmail: u?.email || "",
       teamName: r.teamId ? teams.get(r.teamId)?.name || null : null,
-    });
-  }
+    };
+  });
   return NextResponse.json({ requests: out });
 }

@@ -184,10 +184,11 @@ export async function claimExpiringKeys(withinMs, now = new Date()) {
       WHERE expiresAt IS NOT NULL AND expiresAt > ? AND expiresAt <= ? AND expiryNotifiedAt IS NULL AND isActive = 1`,
     [now.toISOString(), horizon]
   );
-  const claimed = [];
-  for (const r of rows) {
+  // Each key is claimed by its own conditional update, so concurrent sweeps (several instances) never claim one twice.
+  const claims = await Promise.all(rows.map(async (r) => {
     const res = await db.run(`UPDATE apiKeys SET expiryNotifiedAt = ? WHERE id = ? AND expiryNotifiedAt IS NULL`, [now.toISOString(), r.id]);
-    if ((res?.changes ?? 0) > 0) claimed.push({ id: r.id, name: r.name, ownerUserId: r.ownerUserId || null, teamId: r.teamId || null, expiresAt: r.expiresAt });
-  }
-  return claimed;
+    const won = (res?.changes ?? 0) > 0;
+    return won ? { id: r.id, name: r.name, ownerUserId: r.ownerUserId || null, teamId: r.teamId || null, expiresAt: r.expiresAt } : null;
+  }));
+  return claims.filter(Boolean);
 }

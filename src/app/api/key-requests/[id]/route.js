@@ -1,8 +1,10 @@
 import { NextResponse } from "next/server";
 import { getKeyRequest, editKeyRequest, getTeamById } from "@/lib/localDb";
-import { validateLimitsInput } from "@/lib/quota/limits.js";
+import { nameError, parseTerms } from "@/lib/requests/terms.js";
 
 export const dynamic = "force-dynamic";
+
+const bad = (error) => NextResponse.json({ error }, { status: 400 });
 
 export async function GET(request, { params }) {
   const { id } = await params;
@@ -10,29 +12,31 @@ export async function GET(request, { params }) {
   return r ? NextResponse.json({ request: r }) : NextResponse.json({ error: "Request not found" }, { status: 404 });
 }
 
+// The edit asked for: { name?, teamId?, models?, limits?, expiresAt? } -> { patch } or { error }.
+async function patchFromBody(body) {
+  const patch = {};
+  if (body.name !== undefined) {
+    patch.name = String(body.name).trim();
+    const invalid = nameError(patch.name);
+    if (invalid) return { error: invalid };
+  }
+  if (body.teamId !== undefined) {
+    if (body.teamId && !(await getTeamById(body.teamId))) return { error: "Team not found" };
+    patch.teamId = body.teamId || null;
+  }
+  if (body.models !== undefined) patch.models = Array.isArray(body.models) ? body.models : [];
+  const parsed = parseTerms(body);
+  if (!parsed.ok) return { error: parsed.error };
+  return { patch: { ...patch, ...parsed.terms } };
+}
+
 // PATCH /api/key-requests/[id] - an administrator edits the terms of a pending request:
 // { name?, teamId?, models?, limits?, expiresAt? }. Approving then grants the edited terms.
 export async function PATCH(request, { params }) {
   const { id } = await params;
   const body = await request.json().catch(() => ({}));
-  const patch = {};
-  if (body.name !== undefined) {
-    const name = String(body.name).trim();
-    if (!name || name.length > 100) return NextResponse.json({ error: "Name is required (up to 100 characters)" }, { status: 400 });
-    patch.name = name;
-  }
-  if (body.teamId !== undefined) {
-    if (body.teamId && !(await getTeamById(body.teamId))) return NextResponse.json({ error: "Team not found" }, { status: 400 });
-    patch.teamId = body.teamId || null;
-  }
-  if (body.models !== undefined) patch.models = Array.isArray(body.models) ? body.models : [];
-  if (body.limits !== undefined || body.expiresAt !== undefined) {
-    const checked = validateLimitsInput({ ...(body.limits || {}), ...(body.expiresAt !== undefined ? { expiresAt: body.expiresAt } : {}) }, { withExpiry: true });
-    if (!checked.ok) return NextResponse.json({ error: checked.error }, { status: 400 });
-    const { expiresAt, ...limits } = checked.value;
-    if (body.limits !== undefined) patch.limits = limits;
-    if (expiresAt !== undefined) patch.expiresAt = expiresAt;
-  }
+  const { patch, error } = await patchFromBody(body);
+  if (error) return bad(error);
   const updated = await editKeyRequest(id, patch);
   if (!updated) return NextResponse.json({ error: "Request not found or already decided" }, { status: 404 });
   return NextResponse.json({ request: updated });
