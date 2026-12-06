@@ -39,7 +39,7 @@ await db.tableColumns("apiKeys");   // column names
 
 ## Read-modify-write needs `db.lock(name)`
 
-SQLite transactions are serialised by the adapter, so a read followed by a write inside one transaction cannot interleave with another writer. On PostgreSQL (READ COMMITTED, several pooled connections, possibly several instances) it can, and the last writer silently wins. Call `await db.lock("<scope>")` first thing in any transaction that reads a row and writes it back. It is a no-op on SQLite and a transaction-scoped advisory lock on PostgreSQL. Prefer a single atomic statement where one exists (`UPDATE ... SET n = n + 1`).
+SQLite transactions are serialised by the adapter, so a read followed by a write inside one transaction cannot interleave with another writer. On PostgreSQL (READ COMMITTED, several pooled connections, possibly several instances) it can, and the last writer silently wins. Call `await db.lock("<scope>")` first thing in any transaction that reads a row and writes it back. It is a no-op on SQLite and a transaction-scoped advisory lock on PostgreSQL. Prefer a single atomic statement where one exists (`UPDATE ... SET n = n + 1`). Keep the scope as narrow as the data it protects (`providerConnections:<id>`, `usage:day:<date>`), not one name per table, for anything on the per-request path: a global scope serialises every request of every instance.
 
 ## Writing portable SQL
 
