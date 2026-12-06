@@ -220,8 +220,64 @@ export async function runMigrationOnce(adapter) {
   return migrate(adapter);
 }
 
-async function migrate(adapter) {
+// A lightweight backup BEFORE any schema mutation (SQLite only; on a database server backups are
+// the operator's job: pg_dump, PITR, snapshots).
+async function backupBeforeSchemaChange(adapter, fresh) {
+  const storedSchemaVer = Number.parseInt(await readMeta(adapter, "backupSchemaVersion", "0"), 10) || 0;
+  if (fresh || storedSchemaVer >= SCHEMA_VERSION) return;
+  if (adapter.dialect !== "sqlite") {
+    console.log(`[DB][migrate] schema ${storedSchemaVer} → ${SCHEMA_VERSION}: file backup skipped on ${adapter.dialect} (use the database's own backups)`);
+    return;
+  }
+  try {
+    const backupDir = makeBackupDir(`schema-${storedSchemaVer}-to-${SCHEMA_VERSION}`);
+    await backupDbLite(adapter, backupDir);
+    pruneOldBackups();
+    console.log(`[DB][migrate] pre-schema backup ${storedSchemaVer} → ${SCHEMA_VERSION}: ${backupDir}`);
+  } catch (e) {
+    console.warn(`[DB][migrate] pre-schema backup failed (continuing): ${e.message}`);
+  }
+}
 
+// One-time import of the legacy JSON files into a database that was fresh on entry.
+// Returns true when the import ran (or was aborted and must not go on to the version stamp).
+async function importLegacyJsonOnce(adapter, fresh) {
+  const legacy = {
+    main: readJsonSafe(LEGACY_FILES.main),
+    usage: readJsonSafe(LEGACY_FILES.usage),
+    disabled: readJsonSafe(LEGACY_FILES.disabled),
+    details: readJsonSafe(LEGACY_FILES.details),
+  };
+  const hasLegacy = Object.values(legacy).some(Boolean);
+  if (!fresh || !hasLegacy || fs.existsSync(MIGRATED_MARKER)) return false;
+
+  const t0 = Date.now();
+  const backupDir = makeBackupDir("migrate-from-json");
+  for (const f of Object.values(LEGACY_FILES)) backupFile(f, backupDir);
+
+  try {
+    await adapter.transaction(async () => {
+      await importLegacyMain(adapter, legacy.main);
+      await importLegacyUsage(adapter, legacy.usage);
+      await importLegacyDisabled(adapter, legacy.disabled);
+      await importLegacyDetails(adapter, legacy.details);
+      await writeMeta(adapter, "appVersion", getAppVersion());
+      await writeMeta(adapter, "backupSchemaVersion", SCHEMA_VERSION);
+      await writeMeta(adapter, "migratedAt", new Date().toISOString());
+    });
+  } catch (err) {
+    if (!(err instanceof MigrationAborted)) throw err;
+    console.error(`[DB][migrate] aborted: ${err.message} | legacy JSON kept | backup: ${backupDir}`);
+    return true;
+  }
+
+  try { fs.writeFileSync(MIGRATED_MARKER, new Date().toISOString()); } catch {}
+  pruneOldBackups();
+  console.log(`[DB][migrate] JSON → SQLite in ${Date.now() - t0}ms | legacy JSON kept at DATA_DIR | backup: ${backupDir}`);
+  return true;
+}
+
+async function migrate(adapter) {
   // Capture freshness BEFORE migrations stamp _meta (otherwise we'd misclassify
   // a brand-new DB as non-fresh once schemaVersion is written).
   const fresh = await isFreshDb(adapter);
@@ -233,24 +289,7 @@ async function migrate(adapter) {
   // (runVersionedMigrations also ensures this, but we need it earlier here).
   await adapter.exec(buildCreateTableSql("_meta", TABLES._meta));
 
-  // Detect a pending schema change via the central SCHEMA_VERSION const.
-  // A lightweight backup is taken BEFORE any schema mutation below.
-  const storedSchemaVer = Number.parseInt(await readMeta(adapter, "backupSchemaVersion", "0"), 10) || 0;
-  const schemaChanging = !fresh && storedSchemaVer < SCHEMA_VERSION;
-  if (schemaChanging && adapter.dialect !== "sqlite") {
-    // File backups copy a SQLite file. On a database server, backups (pg_dump,
-    // PITR, snapshots) are the operator's job, so there is nothing to do here.
-    console.log(`[DB][migrate] schema ${storedSchemaVer} → ${SCHEMA_VERSION}: file backup skipped on ${adapter.dialect} (use the database's own backups)`);
-  } else if (schemaChanging) {
-    try {
-      const backupDir = makeBackupDir(`schema-${storedSchemaVer}-to-${SCHEMA_VERSION}`);
-      await backupDbLite(adapter, backupDir);
-      pruneOldBackups();
-      console.log(`[DB][migrate] pre-schema backup ${storedSchemaVer} → ${SCHEMA_VERSION}: ${backupDir}`);
-    } catch (e) {
-      console.warn(`[DB][migrate] pre-schema backup failed (continuing): ${e.message}`);
-    }
-  }
+  await backupBeforeSchemaChange(adapter, fresh);
 
   // 1. Always run versioned migrations chain (skip-version safe)
   await runVersionedMigrations(adapter);
@@ -262,41 +301,7 @@ async function migrate(adapter) {
   await writeMeta(adapter, "backupSchemaVersion", SCHEMA_VERSION);
 
   // 3. One-time legacy JSON import (only if DB was fresh on entry)
-  const alreadyImported = fs.existsSync(MIGRATED_MARKER);
-  const legacyMain = readJsonSafe(LEGACY_FILES.main);
-  const legacyUsage = readJsonSafe(LEGACY_FILES.usage);
-  const legacyDisabled = readJsonSafe(LEGACY_FILES.disabled);
-  const legacyDetails = readJsonSafe(LEGACY_FILES.details);
-  const hasLegacy = !!(legacyMain || legacyUsage || legacyDisabled || legacyDetails);
-
-  if (fresh && hasLegacy && !alreadyImported) {
-    const t0 = Date.now();
-    const backupDir = makeBackupDir("migrate-from-json");
-    for (const f of Object.values(LEGACY_FILES)) backupFile(f, backupDir);
-
-    try {
-      await adapter.transaction(async () => {
-        await importLegacyMain(adapter, legacyMain);
-        await importLegacyUsage(adapter, legacyUsage);
-        await importLegacyDisabled(adapter, legacyDisabled);
-        await importLegacyDetails(adapter, legacyDetails);
-        await writeMeta(adapter, "appVersion", getAppVersion());
-        await writeMeta(adapter, "backupSchemaVersion", SCHEMA_VERSION);
-        await writeMeta(adapter, "migratedAt", new Date().toISOString());
-      });
-    } catch (err) {
-      if (err instanceof MigrationAborted) {
-        console.error(`[DB][migrate] aborted: ${err.message} | legacy JSON kept | backup: ${backupDir}`);
-        return;
-      }
-      throw err;
-    }
-
-    try { fs.writeFileSync(MIGRATED_MARKER, new Date().toISOString()); } catch {}
-    pruneOldBackups();
-    console.log(`[DB][migrate] JSON → SQLite in ${Date.now() - t0}ms | legacy JSON kept at DATA_DIR | backup: ${backupDir}`);
-    return;
-  }
+  if (await importLegacyJsonOnce(adapter, fresh)) return;
 
   // Track app version for informational purposes only. App version bumps no
   // longer trigger a DB backup — only real schema changes (SCHEMA_VERSION) do.

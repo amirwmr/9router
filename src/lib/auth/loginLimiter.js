@@ -6,6 +6,7 @@
 import { hasTrustedPeerHeaders } from "./trustedPeer.js";
 import { getAdapter } from "../db/driver.js";
 import { makeKv } from "../db/helpers/kvStore.js";
+import { eachSerial, untilDone, sleep } from "../db/helpers/serial.js";
 import { parseJson, stringifyJson } from "../db/helpers/jsonCol.js";
 import { isSharedDatabase } from "../cluster/instance.js";
 
@@ -54,17 +55,19 @@ const CAS_ATTEMPTS = 32;
 async function updateShared(ip, fn) {
   const db = await getAdapter();
   let next;
-  for (let i = 0; i < CAS_ATTEMPTS; i++) {
+  const attempt = async (i) => {
     const row = await db.get(`SELECT value FROM kv WHERE scope = ? AND key = ?`, [SCOPE, ip]);
     next = fn(liveEntry(row ? parseJson(row.value, null) : null));
     const value = stringifyJson(next);
     const res = row
       ? await db.run(`UPDATE kv SET value = ? WHERE scope = ? AND key = ? AND value = ?`, [value, SCOPE, ip, row.value])
       : await db.run(`INSERT INTO kv(scope, key, value) VALUES(?, ?, ?) ON CONFLICT(scope, key) DO NOTHING`, [SCOPE, ip, value]);
-    if (res.changes === 1) { purgeSoon(); return next; }
-    await new Promise((r) => setTimeout(r, Math.random() * 4 * (i + 1))); // spread the retries of a burst
-  }
-  return next; // persistent contention on one address: count it locally rather than fail the login
+    if (res.changes === 1) { purgeSoon(); return true; }
+    await sleep(Math.random() * 4 * (i + 1)); // spread the retries of a burst
+    return false;
+  };
+  await untilDone(attempt, CAS_ATTEMPTS);
+  return next; // after persistent contention on one address: count it locally rather than fail the login
 }
 
 // Entries are removed on success; failures that never succeed would stay forever, so
@@ -73,9 +76,9 @@ let lastPurge = 0;
 function purgeSoon() {
   if (now() - lastPurge < 10 * 60_000) return;
   lastPurge = now();
-  sharedAttempts.getAll().then(async (all) => {
-    for (const [ip, e] of Object.entries(all)) if (!liveEntry(e)) await sharedAttempts.remove(ip);
-  }).catch(() => {});
+  sharedAttempts.getAll()
+    .then((all) => eachSerial(Object.entries(all).filter(([, e]) => !liveEntry(e)), ([ip]) => sharedAttempts.remove(ip)))
+    .catch(() => {});
 }
 
 export async function checkLock(ip) {

@@ -45,7 +45,7 @@ function scheduleStatsEvent(event, delayMs = 150) {
     statsEmitTimers[key] = null;
     statsEmitter.emit(event);
     // Dashboards connected to other instances refresh too (usage lives in the shared database).
-    if (event === "update") publish("usage");
+    if (event === "update") void publish("usage");
   }, delayMs);
   statsEmitTimers[key]?.unref?.();
 }

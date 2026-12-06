@@ -20,3 +20,6 @@ export function mapSerial(items, fn) {
 export function untilDone(step, attempts = Infinity, index = 0) {
   return Promise.resolve(step(index)).then((value) => (value || index + 1 >= attempts ? value : untilDone(step, attempts, index + 1)));
 }
+
+/** Resolve after `ms` milliseconds. */
+export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));

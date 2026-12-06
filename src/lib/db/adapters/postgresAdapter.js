@@ -19,6 +19,7 @@ import pg from "pg";
 import { TABLES } from "../schema.js";
 import { translateSql, translateScript } from "../dialect.js";
 import { redactDatabaseUrl } from "../redact.js";
+import { eachSerial, untilDone, sleep } from "../helpers/serial.js";
 
 const INT8 = 20;
 const NUMERIC = 1700;
@@ -89,8 +90,6 @@ export class LockTimeoutError extends Error {
     this.lockName = name;
   }
 }
-
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export async function createPostgresAdapter(url) {
   const poolConfig = buildPoolConfig(url);
@@ -167,7 +166,7 @@ export async function createPostgresAdapter(url) {
         c.on("end", drop);
         try {
           await c.connect();
-          for (const ch of listeners.keys()) await c.query(`LISTEN ${ch}`);
+          await eachSerial([...listeners.keys()], (ch) => c.query(`LISTEN ${ch}`));
         } catch (e) {
           c.end().catch(() => {});
           throw e;
@@ -267,12 +266,14 @@ export async function createPostgresAdapter(url) {
       let held = false;
       try {
         const deadline = Date.now() + timeoutMs;
-        for (;;) {
+        await untilDone(async () => {
           const { rows } = await client.query("SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS ok", [key]);
-          if (rows[0].ok) { held = true; break; }
+          held = rows[0].ok;
+          if (held) return true;
           if (Date.now() >= deadline) throw new LockTimeoutError(name, timeoutMs);
           await sleep(pollMs);
-        }
+          return false;
+        });
         return await fn();
       } finally {
         if (held) {

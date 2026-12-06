@@ -76,9 +76,9 @@ async function tick() {
 
 function ensureElection() {
   if (state.timer) return;
-  state.timer = setInterval(() => { tick(); }, RETRY_MS);
+  state.timer = setInterval(() => { void tick(); }, RETRY_MS);
   state.timer.unref?.();
-  tick();
+  void tick();
 }
 
 /**
