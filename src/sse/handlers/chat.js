@@ -29,7 +29,7 @@ import { getProjectIdForConnection } from "open-sse/services/projectId.js";
 import { stripModelContextMarker } from "open-sse/utils/modelMarkers.js";
 import { getKeyAccessContext, enforceKeyAccess, filterAdapterModels } from "../services/keyAccess.js";
 import { resolveSmartChoice } from "../services/systemoneRouter.js";
-import { withRequestContext, rejected } from "../services/requestContext.js";
+import { rejected } from "../services/requestContext.js";
 import { teamNoAccountMessage } from "../services/teamAccess.js";
 import { getClientIp } from "@/lib/auth/loginLimiter.js";
 import { recordFallback } from "@/lib/metrics/index.js";
@@ -41,7 +41,7 @@ const onComboFallback = () => recordFallback("combo");
  * Supports: OpenAI, Claude, Gemini, OpenAI Responses API formats
  * Format detection and translation handled by translator
  */
-async function handleChatImpl(request, clientRawRequest = null) {
+export async function handleChat(request, clientRawRequest = null) {
   let body;
   try {
     body = await request.json();
@@ -312,7 +312,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     }
 
     // A fallback happened only if there was a next account to fall back to.
-    if (accountFallbackPending) { recordFallback("account"); accountFallbackPending = false; }
+    if (accountFallbackPending) recordFallback("account");
 
     // Account selection shown in the unified "▶" line (acc:...)
     const refreshedCredentials = await checkAndRefreshToken(provider, credentials);
@@ -335,10 +335,10 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       modelInfo: { provider, model },
       credentials: refreshedCredentials,
       log,
-      clientRawRequest,
+      // the caller's address travels with the raw request description (read by the request log)
+      clientRawRequest: { ...clientRawRequest, clientIp: request ? getClientIp(request) : null },
       connectionId: credentials.connectionId,
       userAgent,
-      clientIp: request ? getClientIp(request) : null,
       apiKey,
       ccFilterNaming: !!chatSettings.ccFilterNaming,
       rtkEnabled: !!chatSettings.rtkEnabled,
@@ -418,5 +418,3 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     return result.response;
   }
 }
-
-export const handleChat = withRequestContext(handleChatImpl);

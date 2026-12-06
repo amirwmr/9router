@@ -14,7 +14,7 @@ import { HTTP_STATUS } from "open-sse/config/runtimeConfig.js";
 import * as log from "../utils/logger.js";
 import { updateProviderCredentials, checkAndRefreshToken } from "../services/tokenRefresh.js";
 import { saveRequestUsage } from "@/lib/usageDb.js";
-import { withRequestContext, rejected } from "../services/requestContext.js";
+import { rejected } from "../services/requestContext.js";
 
 function exactEmbeddingUsage(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw) || raw.estimated === true) return null;
@@ -31,7 +31,7 @@ function exactEmbeddingUsage(raw) {
  *
  * @param {Request} request
  */
-async function handleEmbeddingsImpl(request) {
+export async function handleEmbeddings(request) {
   let body;
   try {
     body = await request.json();
@@ -169,5 +169,3 @@ async function handleEmbeddingsImpl(request) {
     return result.response;
   }
 }
-
-export const handleEmbeddings = withRequestContext(handleEmbeddingsImpl);

@@ -16,7 +16,7 @@ import { updateProviderCredentials, checkAndRefreshToken } from "../services/tok
 import { handleComboChat } from "open-sse/services/combo.js";
 import * as log from "../utils/logger.js";
 import { saveRequestUsage } from "@/lib/usageDb.js";
-import { withRequestContext, rejected } from "../services/requestContext.js";
+import { rejected } from "../services/requestContext.js";
 
 // Providers that don't require credentials (noAuth)
 const NO_AUTH_PROVIDERS = new Set(["sdwebui", "comfyui", "veoaifree-web"]);
@@ -45,7 +45,7 @@ function recordImageRequestUsage({ provider, model, connectionId, apiKey, endpoi
  * Handle image generation request
  * @param {Request} request
  */
-async function handleImageGenerationImpl(request) {
+export async function handleImageGeneration(request) {
   let body;
   try {
     body = await request.json();
@@ -194,5 +194,3 @@ async function handleSingleModelImage(body, modelStr, { wantsStream, binaryOutpu
     return result.response;
   }
 }
-
-export const handleImageGeneration = withRequestContext(handleImageGenerationImpl);

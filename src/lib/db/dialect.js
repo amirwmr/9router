@@ -23,35 +23,47 @@ function chunk(sql) {
   const parts = [];
   let i = 0;
   let codeStart = 0;
-  const flushCode = (end) => { if (end > codeStart) parts.push({ code: true, text: sql.slice(codeStart, end) }); };
   while (i < sql.length) {
-    const c = sql[i];
-    if (c === "'" || c === '"') {
-      let j = i + 1;
-      while (j < sql.length) {
-        if (sql[j] === c) {
-          if (sql[j + 1] === c) { j += 2; continue; }
-          break;
-        }
-        j++;
-      }
-      flushCode(i);
-      parts.push({ code: false, text: sql.slice(i, j + 1) });
-      i = j + 1;
-      codeStart = i;
-    } else if (c === "-" && sql[i + 1] === "-") {
-      let j = sql.indexOf("\n", i);
-      if (j === -1) j = sql.length;
-      flushCode(i);
-      parts.push({ code: false, text: sql.slice(i, j) });
-      i = j;
-      codeStart = i;
-    } else {
-      i++;
-    }
+    const end = literalEnd(sql, i);
+    if (end === -1) { i++; continue; }
+    if (i > codeStart) parts.push({ code: true, text: sql.slice(codeStart, i) });
+    parts.push({ code: false, text: sql.slice(i, end) });
+    i = end;
+    codeStart = end;
   }
-  flushCode(sql.length);
+  if (sql.length > codeStart) parts.push({ code: true, text: sql.slice(codeStart) });
   return parts;
+}
+
+// End index (exclusive) of the quoted literal that starts at `start`; a doubled quote is an escaped one.
+function endOfQuoted(sql, start) {
+  const quote = sql[start];
+  let j = start + 1;
+  while (j < sql.length) {
+    if (sql[j] !== quote) j++;
+    else if (sql[j + 1] === quote) j += 2;
+    else break;
+  }
+  return j + 1;
+}
+
+// If a quoted literal or a `--` comment starts at `i`, the index where it ends; otherwise -1.
+function literalEnd(sql, i) {
+  const c = sql[i];
+  if (c === "'" || c === '"') return endOfQuoted(sql, i);
+  if (c === "-" && sql[i + 1] === "-") {
+    const nl = sql.indexOf("\n", i);
+    return nl === -1 ? sql.length : nl;
+  }
+  return -1;
+}
+
+// Trailing `;` (with whitespace around them) removed by scanning back, instead of with a
+// regex whose backtracking is super-linear.
+function stripTrailingSemicolons(sql) {
+  let end = sql.trimEnd().length;
+  while (end > 0 && sql[end - 1] === ";") end = sql.slice(0, end - 1).trimEnd().length;
+  return sql.slice(0, end).trim();
 }
 
 function mapCode(sql, fn) {
@@ -74,7 +86,7 @@ export function translateDdl(sql) {
  *          PostgreSQL equivalent (PRAGMA), which the adapter treats as a no-op.
  */
 export function translateSql(sql) {
-  let s = sql.trim().replace(/;+\s*$/, "");
+  let s = stripTrailingSemicolons(sql);
   if (/^PRAGMA\b/i.test(s)) return { text: "", skip: true };
 
   if (DDL_START.test(s)) s = translateDdl(s);
@@ -89,7 +101,7 @@ export function translateSql(sql) {
   }
 
   let n = 0;
-  s = mapCode(s, (code) => code.replace(/\?/g, () => `$${++n}`));
+  s = mapCode(s, (code) => code.replaceAll("?", () => `$${++n}`));
   return { text: s + suffix, skip: false };
 }
 

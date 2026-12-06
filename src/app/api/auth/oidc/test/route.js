@@ -2,8 +2,9 @@ import { NextResponse } from "next/server";
 import { getSettings } from "@/lib/localDb";
 import { fetchOidcDiscovery, getPublicOrigin, probeOidcClientSecret } from "@/lib/auth/oidc";
 import { resolvePrincipal, isAdmin } from "@/lib/auth/principal";
+import { trimTrailingSlashes } from "@/lib/util/text.js";
 
-const normalizeIssuer = (v) => String(v || "").trim().replace(/\/+$/, "").toLowerCase();
+const normalizeIssuer = (v) => trimTrailingSlashes(String(v || "").trim()).toLowerCase();
 
 // Administrators only (also when requireLogin is off: everybody is one then). The route is
 // not public: the guard lets only /start, /callback (and SAML /acs, /metadata) through.
@@ -30,11 +31,8 @@ export async function POST(request) {
     const sameTarget =
       normalizeIssuer(issuerUrl) === normalizeIssuer(settings.oidcIssuerUrl) &&
       clientId === String(settings.oidcClientId || "").trim();
-    const clientSecret = String(
-      Object.prototype.hasOwnProperty.call(body, "clientSecret")
-        ? body.clientSecret
-        : sameTarget ? settings.oidcClientSecret || "" : ""
-    ).trim();
+    const storedSecret = sameTarget ? settings.oidcClientSecret || "" : "";
+    const clientSecret = String(Object.hasOwn(body, "clientSecret") ? body.clientSecret : storedSecret).trim();
 
     if (!issuerUrl) {
       return NextResponse.json({ error: "Issuer URL is required" }, { status: 400 });

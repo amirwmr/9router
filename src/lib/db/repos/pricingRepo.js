@@ -1,6 +1,7 @@
 import { getAdapter } from "../driver.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
 import { makeKv } from "../helpers/kvStore.js";
+import { eachSerial } from "../helpers/serial.js";
 import { publish, subscribe } from "../../cluster/events.js";
 
 const pricingKv = makeKv("pricing");
@@ -74,18 +75,15 @@ export async function updatePricing(pricingData) {
   const db = await getAdapter();
   await db.transaction(async () => {
     await db.lock("pricing");
-    for (const [provider, models] of Object.entries(pricingData)) {
+    await eachSerial(Object.entries(pricingData), async ([provider, models]) => {
       const row = await db.get(`SELECT value FROM kv WHERE scope = 'pricing' AND key = ?`, [provider]);
       const current = row ? (parseJson(row.value, {}) || {}) : {};
-      const merged = { ...current };
-      for (const [model, pricing] of Object.entries(models)) {
-        merged[model] = pricing;
-      }
+      const merged = { ...current, ...models };
       await db.run(
         `INSERT INTO kv(scope, key, value) VALUES('pricing', ?, ?) ON CONFLICT(scope, key) DO UPDATE SET value = excluded.value`,
         [provider, stringifyJson(merged)]
       );
-    }
+    });
   });
   await publish("pricing");
   return await getUserPricing();

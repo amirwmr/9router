@@ -1,5 +1,6 @@
 import { v4 as uuidv4 } from "uuid";
 import { getAdapter } from "../driver.js";
+import { eachSerial } from "../helpers/serial.js";
 import { limitsFromRow } from "../../quota/limits.js";
 import { writeLimits } from "./apiKeysRepo.js";
 import { getProviderConnections, updateProviderConnection, getProviderConnectionById } from "./connectionsRepo.js";
@@ -87,9 +88,8 @@ export async function deleteTeam(id) {
     deleted = ((await db.run(`DELETE FROM teams WHERE id = ?`, [id]))?.changes ?? 0) > 0;
   });
   if (deleted) {
-    for (const c of await getProviderConnections()) {
-      if (c.teamId === id) await updateProviderConnection(c.id, { teamId: null, teamShared: false });
-    }
+    const owned = (await getProviderConnections()).filter((c) => c.teamId === id);
+    await eachSerial(owned, (c) => updateProviderConnection(c.id, { teamId: null, teamShared: false }));
   }
   return deleted;
 }
@@ -151,12 +151,12 @@ export async function syncIdpMemberships(user) {
   if (!teams.length) return;
   const groups = new Set((user.groups || []).map(normGroup));
   const db = await getAdapter();
-  for (const t of teams) {
+  await eachSerial(teams, async (t) => {
     const want = groups.has(normGroup(t.idpGroup));
     const row = await db.get(`SELECT source FROM teamMembers WHERE teamId = ? AND userId = ?`, [t.id, user.id]);
     if (want && !row) await addMember(t.id, user.id, "idp");
     else if (!want && row?.source === "idp") await removeMember(t.id, user.id);
-  }
+  });
 }
 
 // ---- connections --------------------------------------------------------------------

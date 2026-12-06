@@ -6,6 +6,8 @@ import { getSettings } from "../db/repos/settingsRepo.js";
 import { getUserById } from "../db/repos/usersRepo.js";
 import { getTeamById } from "../db/repos/teamsRepo.js";
 import { onNotify } from "./events.js";
+import { untilDone, sleep } from "../db/helpers/serial.js";
+import { trimTrailingSlashes } from "../util/text.js";
 
 export function isValidWebhookUrl(value) {
   try {
@@ -23,6 +25,8 @@ const fmt = (n) => Number(n).toLocaleString("en-US");
  * fake line. Code spans are not parsed as markdown by Mattermost or Slack; the characters
  * that would still be interpreted are replaced as well.
  */
+const NEUTRALISED = { "@": "@\u200b", "<": "\u2039", ">": "\u203a", "`": "'", "|": "\u2223" };
+
 export function safeText(value, max = 200) {
   let s = String(value ?? "")
     .replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ")
@@ -30,7 +34,7 @@ export function safeText(value, max = 200) {
     .trim();
   if (!s) return "";
   if (s.length > max) s = `${s.slice(0, max - 1)}…`;
-  s = s.replace(/@/g, "@\u200b").replace(/</g, "\u2039").replace(/>/g, "\u203a").replace(/`/g, "'").replace(/\|/g, "\u2223");
+  s = s.replace(/[@<>`|]/g, (c) => NEUTRALISED[c]);
   return `\`${s}\``;
 }
 
@@ -44,36 +48,58 @@ function limitsText(l = {}) {
   return parts.join(", ");
 }
 
+// `render(value)` when there is a value, else "": keeps optional pieces out of nested templates.
+const part = (value, render) => (value ? render(value) : "");
+const text = (v, max) => safeText(v, max);
+const day = (iso) => String(iso).slice(0, 10);
+const decider = (e) => (e.decidedBy ? text(e.decidedBy, 100) : "an administrator");
+
+const FORMATTERS = {
+  "keyRequest.created": (e, at) => {
+    const wants = [
+      part(e.models?.length, () => `models: ${text(e.models.slice(0, 20).join(", "), 300)}`),
+      limitsText(e.limits),
+      part(e.expiresAt, (d) => `until ${day(d)}`),
+    ].filter(Boolean).join("; ");
+    const team = part(e.teamName, (n) => ` (team ${text(n, 100)})`);
+    const purpose = part(e.purpose, (p) => `\nPurpose: ${text(p, 300)}`);
+    const wantsLine = part(wants, (w) => `\nWants: ${w}`);
+    return `:key: New key request from ${text(e.userName, 100)}${team}: ${text(e.name, 100)}${purpose}${wantsLine}${at("/dashboard/key-requests")}`;
+  },
+  "keyRequest.approved": (e) => {
+    const team = part(e.teamName, (n) => ` for team ${text(n, 100)}`);
+    return `:white_check_mark: Key request ${text(e.name, 100)} from ${text(e.userName, 100)} approved by ${decider(e)}${team}.`;
+  },
+  "keyRequest.rejected": (e) => {
+    const reason = part(e.reason, (r) => `: ${text(r, 300)}`) || ".";
+    return `:no_entry: Key request ${text(e.name, 100)} from ${text(e.userName, 100)} rejected by ${decider(e)}${reason}`;
+  },
+  "quota.threshold": (e) => {
+    const who = e.scope === "team" ? `Team ${text(e.scopeName, 100)}` : `Key ${text(e.scopeName, 100)}`;
+    const icon = e.percent >= 100 ? ":rotating_light:" : ":warning:";
+    const resets = part(e.resetAt, (r) => `, resets ${String(r).slice(0, 25)}`);
+    return `${icon} ${who} is at ${Number(e.percent)}% of its ${text(e.label, 60)} (${fmt(e.used)} of ${fmt(e.limit)} tokens)${resets}.`;
+  },
+  "key.expiring": (e, at) => {
+    const owner = part(e.ownerName, (n) => ` of ${text(n, 100)}`);
+    const team = part(e.teamName, (n) => ` (team ${text(n, 100)})`);
+    return `:hourglass: Key ${text(e.keyName, 100)}${owner}${team} expires on ${day(e.expiresAt)}.${at("/dashboard/endpoint")}`;
+  },
+  test: () => ":white_check_mark: Test notification from the gateway.",
+};
+
 /** One short text per event; `link` is appended when the gateway knows its public URL. */
 export function formatEvent(e, { baseUrl = "" } = {}) {
-  const at = (path) => (baseUrl ? `\n${baseUrl.replace(/\/+$/, "")}${path}` : "");
-  const t = (v, max) => safeText(v, max);
-  switch (e.type) {
-    case "keyRequest.created": {
-      const wants = [e.models?.length ? `models: ${t(e.models.slice(0, 20).join(", "), 300)}` : "", limitsText(e.limits), e.expiresAt ? `until ${String(e.expiresAt).slice(0, 10)}` : ""].filter(Boolean).join("; ");
-      return `:key: New key request from ${t(e.userName, 100)}${e.teamName ? ` (team ${t(e.teamName, 100)})` : ""}: ${t(e.name, 100)}${e.purpose ? `\nPurpose: ${t(e.purpose, 300)}` : ""}${wants ? `\nWants: ${wants}` : ""}${at("/dashboard/key-requests")}`;
-    }
-    case "keyRequest.approved":
-      return `:white_check_mark: Key request ${t(e.name, 100)} from ${t(e.userName, 100)} approved by ${e.decidedBy ? t(e.decidedBy, 100) : "an administrator"}${e.teamName ? ` for team ${t(e.teamName, 100)}` : ""}.`;
-    case "keyRequest.rejected":
-      return `:no_entry: Key request ${t(e.name, 100)} from ${t(e.userName, 100)} rejected by ${e.decidedBy ? t(e.decidedBy, 100) : "an administrator"}${e.reason ? `: ${t(e.reason, 300)}` : "."}`;
-    case "quota.threshold": {
-      const who = e.scope === "team" ? `Team ${t(e.scopeName, 100)}` : `Key ${t(e.scopeName, 100)}`;
-      const icon = e.percent >= 100 ? ":rotating_light:" : ":warning:";
-      return `${icon} ${who} is at ${Number(e.percent)}% of its ${t(e.label, 60)} (${fmt(e.used)} of ${fmt(e.limit)} tokens)${e.resetAt ? `, resets ${String(e.resetAt).slice(0, 25)}` : ""}.`;
-    }
-    case "key.expiring":
-      return `:hourglass: Key ${t(e.keyName, 100)}${e.ownerName ? ` of ${t(e.ownerName, 100)}` : ""}${e.teamName ? ` (team ${t(e.teamName, 100)})` : ""} expires on ${String(e.expiresAt).slice(0, 10)}.${at("/dashboard/endpoint")}`;
-    case "test":
-      return `:white_check_mark: Test notification from the gateway.`;
-    default:
-      return `Gateway event ${t(e.type, 60)}`;
-  }
+  const at = (path) => part(baseUrl, (b) => `\n${trimTrailingSlashes(b)}${path}`);
+  const format = FORMATTERS[e.type];
+  return format ? format(e, at) : `Gateway event ${text(e.type, 60)}`;
 }
 
 export async function postWebhook(url, text, { fetchImpl = fetch, timeoutMs = 5000, retries = 2 } = {}) {
   let lastError;
-  for (let attempt = 0; attempt <= retries; attempt++) {
+  let delivered = null;
+  // One attempt; true ends the loop (delivered, or the receiver refused for good).
+  const attempt = async (n) => {
     try {
       const res = await fetchImpl(url, {
         method: "POST",
@@ -83,15 +109,17 @@ export async function postWebhook(url, text, { fetchImpl = fetch, timeoutMs = 50
         // A webhook URL is a bearer secret: never follow it to another host.
         redirect: "manual",
       });
-      if (res.ok) return { ok: true, status: res.status };
+      if (res.ok) { delivered = { ok: true, status: res.status }; return true; }
       lastError = new Error(`webhook answered ${res.status}`);
-      if (res.status >= 400 && res.status < 500 && res.status !== 429) break; // our fault: do not retry
+      if (res.status >= 400 && res.status < 500 && res.status !== 429) return true; // our fault: do not retry
     } catch (e) {
       lastError = e;
     }
-    if (attempt < retries) await new Promise((r) => setTimeout(r, 300 * (attempt + 1)));
-  }
-  return { ok: false, error: lastError?.message || "failed" };
+    if (n < retries) await sleep(300 * (n + 1));
+    return false;
+  };
+  await untilDone(attempt, retries + 1);
+  return delivered || { ok: false, error: lastError?.message || "failed" };
 }
 
 // Names for the events that only carry ids.

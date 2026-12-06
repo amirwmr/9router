@@ -1,3 +1,4 @@
+import { withRequestContext } from "@/sse/services/requestContext.js";
 import { handleChat } from "@/sse/handlers/chat.js";
 import {
   clearAccountError,
@@ -5,7 +6,7 @@ import {
   isValidApiKey,
   markAccountUnavailable,
 } from "@/sse/services/auth.js";
-import { withRequestContext } from "@/sse/services/requestContext.js";
+import { withRequestContext, getRequestContext } from "@/sse/services/requestContext.js";
 import { getSettings } from "@/lib/localDb";
 import { PROVIDER_MODELS } from "@/shared/constants/models";
 import { GEMINI_NATIVE_TTS_FETCH_TIMEOUT_MS } from "open-sse/config/runtimeConfig.js";
@@ -52,7 +53,9 @@ export async function OPTIONS() {
  * The upstream handleChat returns OpenAI SSE format; we transform it to
  * Gemini SSE format on the fly via transformOpenAISSEToGeminiSSE().
  */
-async function handlePost(request, { params }) {
+export async function POST(request, { params }) {
+  // Entered from outside a request context: run again inside one.
+  if (!getRequestContext()) return withRequestContext(POST)(request, { params });
   await ensureInitialized();
 
   try {
@@ -105,7 +108,7 @@ async function handlePost(request, { params }) {
       body: JSON.stringify(convertedBody),
     });
 
-    const response = await handleChat(newRequest);
+    const response = await withRequestContext(handleChat)(newRequest);
 
     if (stream) {
       // Transform OpenAI SSE => Gemini SSE on the fly.
@@ -178,8 +181,6 @@ function buildGeminiNativeUrl(requestUrl, model, action) {
 
   return upstreamUrl.toString();
 }
-
-export const POST = withRequestContext(handlePost);
 
 async function validateGeminiNativeClientKey(request) {
   const settings = await getSettings();

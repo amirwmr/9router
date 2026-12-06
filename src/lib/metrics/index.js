@@ -18,12 +18,19 @@ const ENDPOINTS = [
 
 export function normalizeEndpoint(path) {
   if (typeof path !== "string") return "other";
-  for (const [re, name] of ENDPOINTS) if (re.test(path)) return name;
-  return "other";
+  const hit = ENDPOINTS.find(([re]) => re.test(path));
+  return hit ? hit[1] : "other";
+}
+
+// "name[1m]" -> "name": a trailing bracketed context marker, found by scanning back from the end.
+function stripContextMarker(name) {
+  if (!name.endsWith("]")) return name;
+  const open = name.lastIndexOf("[");
+  return open === -1 || name.slice(open + 1, -1).includes("]") ? name : name.slice(0, open);
 }
 
 export function normalizeModel(model) {
-  const s = String(model || "unknown").trim().toLowerCase().replace(/\[[^\]]*\]$/, "").slice(0, 64);
+  const s = stripContextMarker(String(model || "unknown").trim().toLowerCase()).slice(0, 64);
   return s || "unknown";
 }
 
@@ -170,10 +177,10 @@ export function startRequest({ endpoint, provider, model, apiKey = null } = {}) 
         const seconds = (durationMs ?? Date.now() - startedAt) / 1000;
         const cls = statusClass(status);
         const emit = (who) => {
-          m.requests.inc({ ...labels, status_class: cls, ...(who || {}) });
+          m.requests.inc({ ...labels, status_class: cls, ...who });
           if (usage) recordTokens(m, labels, usage, who);
         };
-        if (m.keyLabels) resolveKeyLabels(apiKey).then((who) => run(() => emit(who)));
+        if (m.keyLabels) void resolveKeyLabels(apiKey).then((who) => run(() => emit(who)));
         else emit(null);
         m.duration.observe({ provider: labels.provider, model: labels.model, stream: String(isStream) }, seconds);
         const ttfb = ttftMs ?? ttfbMs;
@@ -185,7 +192,7 @@ export function startRequest({ endpoint, provider, model, apiKey = null } = {}) 
     },
     /** For the non-stream paths that report through appendLog({status, tokens}). */
     finishFromLog(extra = {}) {
-      const code = parseInt(String(extra.status || "").replace(/^\D+/, ""), 10);
+      const code = Number.parseInt(String(extra.status || "").replace(/^\D+/, ""), 10);
       handle.finish({ status: Number.isInteger(code) ? code : 500, usage: extra.tokens || null });
     },
   };
@@ -203,7 +210,7 @@ function recordTokens(m, labels, usage, who) {
   } else {
     input = Math.max(0, num(usage.prompt_tokens ?? usage.input_tokens) - cacheRead - cacheCreate); // OpenAI shape: cache-inclusive
   }
-  const base = { provider: labels.provider, model: labels.model, ...(who || {}) };
+  const base = { provider: labels.provider, model: labels.model, ...who };
   for (const [type, n] of [["input", input], ["output", output], ["cache_read", cacheRead], ["cache_creation", cacheCreate]]) {
     if (n > 0) m.tokens.inc({ ...base, type }, n);
   }

@@ -146,7 +146,7 @@ export default function MyPage() {
                 <div className="text-sm font-medium">{k.name}</div>
                 <code className="text-xs text-text-muted font-mono">{maskKey(k.key)}</code>
               </div>
-              {k.teamId && <span className="text-xs text-text-muted">{(me.teams.find((t) => t.id === k.teamId) || {}).name || "team"}</span>}
+              {k.teamId && <span className="text-xs text-text-muted">{me.teams.find((t) => t.id === k.teamId)?.name || "team"}</span>}
               {quotaLines(k.quota).length > 0 && (
                 <div className="basis-full text-[11px] text-text-muted">{quotaLines(k.quota).join(" · ")}{k.limits?.expiresAt ? ` · expires ${new Date(k.limits.expiresAt).toLocaleDateString()}` : ""}</div>
               )}

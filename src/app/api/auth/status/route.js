@@ -7,6 +7,12 @@ import { getDashboardAuthSession } from "@/lib/auth/dashboardSession";
 import { principalFromToken } from "@/lib/auth/principal";
 import { isPasswordLoginBlocked } from "@/lib/auth/passwordLogin";
 
+// "admin" or "user"; the password login and requireLogin=false are admin; nobody signed in has none.
+function roleOf(principal, requireLogin) {
+  if (principal) return principal.role;
+  return requireLogin ? null : "admin";
+}
+
 export async function GET() {
   try {
     const settings = await getSettings();
@@ -44,7 +50,7 @@ export async function GET() {
       loginMethod,
       authenticated: !!session && (!!principal || requireLogin === false),
       // "admin" or "user"; the password login and requireLogin=false are admin.
-      role: principal ? principal.role : (requireLogin === false ? "admin" : null),
+      role: roleOf(principal, requireLogin),
       userId: principal?.userId || null,
       passwordLoginBlocked: isPasswordLoginBlocked(settings),
       oidcName: oidcName || null,

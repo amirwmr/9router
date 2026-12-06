@@ -1,3 +1,4 @@
+import { withRequestContext } from "@/sse/services/requestContext.js";
 import { handleChat } from "@/sse/handlers/chat.js";
 import { initTranslators } from "open-sse/translator/index.js";
 
@@ -33,5 +34,5 @@ export async function POST(request) {
     headers: request.headers,
     body: JSON.stringify(body)
   });
-  return await handleChat(newRequest);
+  return await withRequestContext(handleChat)(newRequest);
 }

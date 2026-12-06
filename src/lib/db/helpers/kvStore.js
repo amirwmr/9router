@@ -1,5 +1,8 @@
 import { getAdapter } from "../driver.js";
+import { eachSerial } from "./serial.js";
 import { parseJson, stringifyJson } from "./jsonCol.js";
+
+const KV_UPSERT = `INSERT INTO kv(scope, key, value) VALUES(?, ?, ?) ON CONFLICT(scope, key) DO UPDATE SET value = excluded.value`;
 
 export function makeKv(scope) {
   return {
@@ -17,15 +20,11 @@ export function makeKv(scope) {
     },
     async set(key, value) {
       const db = await getAdapter();
-      await db.run(`INSERT INTO kv(scope, key, value) VALUES(?, ?, ?) ON CONFLICT(scope, key) DO UPDATE SET value = excluded.value`, [scope, key, stringifyJson(value)]);
+      await db.run(KV_UPSERT, [scope, key, stringifyJson(value)]);
     },
     async setMany(obj) {
       const db = await getAdapter();
-      await db.transaction(async () => {
-        for (const [k, v] of Object.entries(obj)) {
-          await db.run(`INSERT INTO kv(scope, key, value) VALUES(?, ?, ?) ON CONFLICT(scope, key) DO UPDATE SET value = excluded.value`, [scope, k, stringifyJson(v)]);
-        }
-      });
+      await db.transaction(() => eachSerial(Object.entries(obj), ([k, v]) => db.run(KV_UPSERT, [scope, k, stringifyJson(v)])));
     },
     async remove(key) {
       const db = await getAdapter();

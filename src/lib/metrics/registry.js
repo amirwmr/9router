@@ -36,6 +36,12 @@ export function isKeyLabelsEnabled(env = process.env) {
   return String(env.METRICS_KEY_LABELS || "").toLowerCase() === "true";
 }
 
+// Provider connection state for the gauge: disabled wins over cooling down.
+function connectionState(connection, cooling) {
+  if (connection.isActive === false) return "disabled";
+  return cooling ? "cooling_down" : "active";
+}
+
 function build() {
   const client = globalThis[CLIENT_KEY];
   if (!client) throw new Error("metrics client not loaded");
@@ -139,7 +145,7 @@ function build() {
         const now = Date.now();
         for (const c of await getProviderConnections()) {
           const cooling = c.rateLimitedUntil && new Date(c.rateLimitedUntil).getTime() > now;
-          const state = c.isActive === false ? "disabled" : cooling ? "cooling_down" : "active";
+          const state = connectionState(c, cooling);
           this.inc({ provider: c.provider || "unknown", state });
         }
       } catch {

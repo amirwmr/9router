@@ -5,6 +5,7 @@ import { TABLES, buildCreateTableSql, SCHEMA_VERSION } from "./schema.js";
 import { MIGRATIONS, latestVersion } from "./migrations/index.js";
 import { readMeta, writeMeta } from "./helpers/metaStore.js";
 import { upsertSql } from "./helpers/upsert.js";
+import { eachSerial } from "./helpers/serial.js";
 import { makeBackupDir, backupFile, backupDbLite, pruneOldBackups } from "./backup.js";
 import { getAppVersion } from "./version.js";
 import { stringifyJson } from "./helpers/jsonCol.js";
@@ -30,12 +31,10 @@ export class MigrationAborted extends Error {
 // Insert rows one-by-one, collect failures, then assert COUNT(*) matches input length.
 async function importWithAssertion(adapter, tableName, rows, insertFn, rowMeta) {
   const dropped = [];
-  for (const row of rows) {
-    // Each row in its own savepoint: on PostgreSQL a failed statement would
-    // otherwise abort the whole surrounding transaction.
-    try { await adapter.transaction(() => insertFn(row)); }
-    catch (err) { dropped.push({ ...rowMeta(row), reason: err.message }); }
-  }
+  // Each row in its own savepoint: on PostgreSQL a failed statement would
+  // otherwise abort the whole surrounding transaction.
+  await eachSerial(rows, (row) => adapter.transaction(() => insertFn(row))
+    .catch((err) => { dropped.push({ ...rowMeta(row), reason: err.message }); }));
   const inserted = (await adapter.get(`SELECT COUNT(*) as c FROM ${tableName}`))?.c ?? 0;
   if (inserted !== rows.length) {
     console.warn(`[DB][migrate] ${tableName} row-count mismatch: expected ${rows.length}, got ${inserted}. Dropped:`, dropped);
@@ -63,54 +62,54 @@ async function runVersionedMigrations(adapter) {
   // Bootstrap _meta first so we can read schemaVersion
   await adapter.exec(buildCreateTableSql("_meta", TABLES._meta));
 
-  const current = parseInt(await readMeta(adapter, "schemaVersion", "0"), 10) || 0;
+  const current = Number.parseInt(await readMeta(adapter, "schemaVersion", "0"), 10) || 0;
   const target = latestVersion();
   if (current >= target) return { applied: 0, from: current, to: current };
 
   const pending = MIGRATIONS.filter((m) => m.version > current);
-  let lastApplied = current;
-  for (const m of pending) {
+  await eachSerial(pending, async (m) => {
     await adapter.transaction(async () => {
       await m.up(adapter);
       await writeMeta(adapter, "schemaVersion", m.version);
     });
-    lastApplied = m.version;
     console.log(`[DB][migrate] applied #${m.version} ${m.name}`);
-  }
-  return { applied: pending.length, from: current, to: lastApplied };
+  });
+  return { applied: pending.length, from: current, to: pending.length ? pending.at(-1).version : current };
 }
 
 // ─── Auto-sync (additive only): add missing tables/columns/indexes ───────
-async function syncSchemaFromTables(adapter) {
-  for (const [tableName, def] of Object.entries(TABLES)) {
-    // Create table if absent
-    await adapter.exec(buildCreateTableSql(tableName, def));
+// SQLite ADD COLUMN cannot carry PRIMARY KEY / UNIQUE: those only exist at create time.
+function columnDefForAdd(colDef) {
+  return colDef
+    .replace(/PRIMARY KEY( AUTOINCREMENT)?/i, "")
+    .replace(/UNIQUE/i, "")
+    .trim();
+}
 
-    // Diff columns
-    // Identifier case is not significant (PostgreSQL folds it), so compare lowercase.
-    const existingNames = new Set((await adapter.tableColumns(tableName)).map((n) => n.toLowerCase()));
-    for (const [colName, colDef] of Object.entries(def.columns)) {
-      if (!existingNames.has(colName.toLowerCase())) {
-        // SQLite ADD COLUMN restrictions: no PRIMARY KEY / UNIQUE w/o NULL ok.
-        // We strip PRIMARY KEY / UNIQUE since those are only valid at create time.
-        const safeDef = colDef
-          .replace(/PRIMARY KEY( AUTOINCREMENT)?/i, "")
-          .replace(/UNIQUE/i, "")
-          .trim();
-        try {
-          await adapter.exec(`ALTER TABLE ${tableName} ADD COLUMN ${colName} ${safeDef}`);
-          console.log(`[DB][sync] +column ${tableName}.${colName}`);
-        } catch (e) {
-          console.warn(`[DB][sync] add column ${tableName}.${colName} failed: ${e.message}`);
-        }
-      }
-    }
-
-    // Indexes (idempotent)
-    for (const idx of def.indexes || []) {
-      try { await adapter.exec(idx); } catch {}
-    }
+async function addColumn(adapter, tableName, colName, colDef) {
+  try {
+    await adapter.exec(`ALTER TABLE ${tableName} ADD COLUMN ${colName} ${columnDefForAdd(colDef)}`);
+    console.log(`[DB][sync] +column ${tableName}.${colName}`);
+  } catch (e) {
+    console.warn(`[DB][sync] add column ${tableName}.${colName} failed: ${e.message}`);
   }
+}
+
+async function syncTable(adapter, tableName, def) {
+  // Create table if absent
+  await adapter.exec(buildCreateTableSql(tableName, def));
+
+  // Identifier case is not significant (PostgreSQL folds it), so compare lowercase.
+  const existingNames = new Set((await adapter.tableColumns(tableName)).map((n) => n.toLowerCase()));
+  const missing = Object.entries(def.columns).filter(([colName]) => !existingNames.has(colName.toLowerCase()));
+  await eachSerial(missing, ([colName, colDef]) => addColumn(adapter, tableName, colName, colDef));
+
+  // Indexes (idempotent)
+  await eachSerial(def.indexes || [], (idx) => adapter.exec(idx).catch(() => {}));
+}
+
+async function syncSchemaFromTables(adapter) {
+  await eachSerial(Object.entries(TABLES), ([tableName, def]) => syncTable(adapter, tableName, def));
 }
 
 // ─── Legacy JSON import (one-time) ───────────────────────────────────────
@@ -159,26 +158,20 @@ async function importLegacyMain(adapter, data) {
     );
   }, (c) => ({ id: c.id ?? null, name: c.name ?? null }));
 
-  for (const [alias, model] of Object.entries(data.modelAliases || {})) {
-    await adapter.run(KV_UPSERT, ["modelAliases", alias, stringifyJson(model)]);
-  }
-  for (const m of data.customModels || []) {
-    const k = `${m.providerAlias}|${m.id}|${m.type || "llm"}`;
-    await adapter.run(KV_UPSERT, ["customModels", k, stringifyJson(m)]);
-  }
-  for (const [tool, mappings] of Object.entries(data.mitmAlias || {})) {
-    await adapter.run(KV_UPSERT, ["mitmAlias", tool, stringifyJson(mappings || {})]);
-  }
-  for (const [provider, models] of Object.entries(data.pricing || {})) {
-    await adapter.run(KV_UPSERT, ["pricing", provider, stringifyJson(models || {})]);
-  }
+  const kvRows = [
+    ...Object.entries(data.modelAliases || {}).map(([alias, model]) => ["modelAliases", alias, model]),
+    ...(data.customModels || []).map((m) => ["customModels", `${m.providerAlias}|${m.id}|${m.type || "llm"}`, m]),
+    ...Object.entries(data.mitmAlias || {}).map(([tool, mappings]) => ["mitmAlias", tool, mappings || {}]),
+    ...Object.entries(data.pricing || {}).map(([provider, models]) => ["pricing", provider, models || {}]),
+  ];
+  await eachSerial(kvRows, ([scope, key, value]) => adapter.run(KV_UPSERT, [scope, key, stringifyJson(value)]));
 }
 
 async function importLegacyUsage(adapter, data) {
   if (!data || typeof data !== "object") return;
-  for (const e of data.history || []) {
+  await eachSerial(data.history || [], (e) => {
     const t = e.tokens || {};
-    await adapter.run(
+    return adapter.run(
       `INSERT INTO usageHistory(timestamp, provider, model, connectionId, apiKey, endpoint, promptTokens, completionTokens, cost, status, tokens, meta) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         e.timestamp || new Date().toISOString(),
@@ -191,10 +184,9 @@ async function importLegacyUsage(adapter, data) {
         stringifyJson({}),
       ]
     );
-  }
-  for (const [dateKey, day] of Object.entries(data.dailySummary || {})) {
-    await adapter.run(upsertSql("usageDaily", ["dateKey", "data"]), [dateKey, stringifyJson(day)]);
-  }
+  });
+  await eachSerial(Object.entries(data.dailySummary || {}), ([dateKey, day]) =>
+    adapter.run(upsertSql("usageDaily", ["dateKey", "data"]), [dateKey, stringifyJson(day)]));
   if (typeof data.totalRequestsLifetime === "number") {
     await writeMeta(adapter, "totalRequestsLifetime", data.totalRequestsLifetime);
   }
@@ -202,19 +194,16 @@ async function importLegacyUsage(adapter, data) {
 
 async function importLegacyDisabled(adapter, data) {
   if (!data || typeof data.disabled !== "object") return;
-  for (const [provider, ids] of Object.entries(data.disabled)) {
-    await adapter.run(KV_UPSERT, ["disabledModels", provider, stringifyJson(ids || [])]);
-  }
+  await eachSerial(Object.entries(data.disabled), ([provider, ids]) =>
+    adapter.run(KV_UPSERT, ["disabledModels", provider, stringifyJson(ids || [])]));
 }
 
 async function importLegacyDetails(adapter, data) {
   if (!data || !Array.isArray(data.records)) return;
-  for (const r of data.records) {
-    await adapter.run(
-      upsertSql("requestDetails", ["id", "timestamp", "provider", "model", "connectionId", "status", "data"]),
-      [r.id, r.timestamp || new Date().toISOString(), r.provider || null, r.model || null, r.connectionId || null, r.status || null, stringifyJson(r)]
-    );
-  }
+  await eachSerial(data.records, (r) => adapter.run(
+    upsertSql("requestDetails", ["id", "timestamp", "provider", "model", "connectionId", "status", "data"]),
+    [r.id, r.timestamp || new Date().toISOString(), r.provider || null, r.model || null, r.connectionId || null, r.status || null, stringifyJson(r)]
+  ));
 }
 
 // ─── Main entry ──────────────────────────────────────────────────────────
@@ -231,8 +220,64 @@ export async function runMigrationOnce(adapter) {
   return migrate(adapter);
 }
 
-async function migrate(adapter) {
+// A lightweight backup BEFORE any schema mutation (SQLite only; on a database server backups are
+// the operator's job: pg_dump, PITR, snapshots).
+async function backupBeforeSchemaChange(adapter, fresh) {
+  const storedSchemaVer = Number.parseInt(await readMeta(adapter, "backupSchemaVersion", "0"), 10) || 0;
+  if (fresh || storedSchemaVer >= SCHEMA_VERSION) return;
+  if (adapter.dialect !== "sqlite") {
+    console.log(`[DB][migrate] schema ${storedSchemaVer} → ${SCHEMA_VERSION}: file backup skipped on ${adapter.dialect} (use the database's own backups)`);
+    return;
+  }
+  try {
+    const backupDir = makeBackupDir(`schema-${storedSchemaVer}-to-${SCHEMA_VERSION}`);
+    await backupDbLite(adapter, backupDir);
+    pruneOldBackups();
+    console.log(`[DB][migrate] pre-schema backup ${storedSchemaVer} → ${SCHEMA_VERSION}: ${backupDir}`);
+  } catch (e) {
+    console.warn(`[DB][migrate] pre-schema backup failed (continuing): ${e.message}`);
+  }
+}
 
+// One-time import of the legacy JSON files into a database that was fresh on entry.
+// Returns true when the import ran (or was aborted and must not go on to the version stamp).
+async function importLegacyJsonOnce(adapter, fresh) {
+  const legacy = {
+    main: readJsonSafe(LEGACY_FILES.main),
+    usage: readJsonSafe(LEGACY_FILES.usage),
+    disabled: readJsonSafe(LEGACY_FILES.disabled),
+    details: readJsonSafe(LEGACY_FILES.details),
+  };
+  const hasLegacy = Object.values(legacy).some(Boolean);
+  if (!fresh || !hasLegacy || fs.existsSync(MIGRATED_MARKER)) return false;
+
+  const t0 = Date.now();
+  const backupDir = makeBackupDir("migrate-from-json");
+  for (const f of Object.values(LEGACY_FILES)) backupFile(f, backupDir);
+
+  try {
+    await adapter.transaction(async () => {
+      await importLegacyMain(adapter, legacy.main);
+      await importLegacyUsage(adapter, legacy.usage);
+      await importLegacyDisabled(adapter, legacy.disabled);
+      await importLegacyDetails(adapter, legacy.details);
+      await writeMeta(adapter, "appVersion", getAppVersion());
+      await writeMeta(adapter, "backupSchemaVersion", SCHEMA_VERSION);
+      await writeMeta(adapter, "migratedAt", new Date().toISOString());
+    });
+  } catch (err) {
+    if (!(err instanceof MigrationAborted)) throw err;
+    console.error(`[DB][migrate] aborted: ${err.message} | legacy JSON kept | backup: ${backupDir}`);
+    return true;
+  }
+
+  try { fs.writeFileSync(MIGRATED_MARKER, new Date().toISOString()); } catch {}
+  pruneOldBackups();
+  console.log(`[DB][migrate] JSON → SQLite in ${Date.now() - t0}ms | legacy JSON kept at DATA_DIR | backup: ${backupDir}`);
+  return true;
+}
+
+async function migrate(adapter) {
   // Capture freshness BEFORE migrations stamp _meta (otherwise we'd misclassify
   // a brand-new DB as non-fresh once schemaVersion is written).
   const fresh = await isFreshDb(adapter);
@@ -244,27 +289,10 @@ async function migrate(adapter) {
   // (runVersionedMigrations also ensures this, but we need it earlier here).
   await adapter.exec(buildCreateTableSql("_meta", TABLES._meta));
 
-  // Detect a pending schema change via the central SCHEMA_VERSION const.
-  // A lightweight backup is taken BEFORE any schema mutation below.
-  const storedSchemaVer = parseInt(await readMeta(adapter, "backupSchemaVersion", "0"), 10) || 0;
-  const schemaChanging = !fresh && storedSchemaVer < SCHEMA_VERSION;
-  if (schemaChanging && adapter.dialect !== "sqlite") {
-    // File backups copy a SQLite file. On a database server, backups (pg_dump,
-    // PITR, snapshots) are the operator's job, so there is nothing to do here.
-    console.log(`[DB][migrate] schema ${storedSchemaVer} → ${SCHEMA_VERSION}: file backup skipped on ${adapter.dialect} (use the database's own backups)`);
-  } else if (schemaChanging) {
-    try {
-      const backupDir = makeBackupDir(`schema-${storedSchemaVer}-to-${SCHEMA_VERSION}`);
-      await backupDbLite(adapter, backupDir);
-      pruneOldBackups();
-      console.log(`[DB][migrate] pre-schema backup ${storedSchemaVer} → ${SCHEMA_VERSION}: ${backupDir}`);
-    } catch (e) {
-      console.warn(`[DB][migrate] pre-schema backup failed (continuing): ${e.message}`);
-    }
-  }
+  await backupBeforeSchemaChange(adapter, fresh);
 
   // 1. Always run versioned migrations chain (skip-version safe)
-  const migInfo = await runVersionedMigrations(adapter);
+  await runVersionedMigrations(adapter);
 
   // 2. Additive sync (auto add missing columns/indexes declared in TABLES)
   await syncSchemaFromTables(adapter);
@@ -273,41 +301,7 @@ async function migrate(adapter) {
   await writeMeta(adapter, "backupSchemaVersion", SCHEMA_VERSION);
 
   // 3. One-time legacy JSON import (only if DB was fresh on entry)
-  const alreadyImported = fs.existsSync(MIGRATED_MARKER);
-  const legacyMain = readJsonSafe(LEGACY_FILES.main);
-  const legacyUsage = readJsonSafe(LEGACY_FILES.usage);
-  const legacyDisabled = readJsonSafe(LEGACY_FILES.disabled);
-  const legacyDetails = readJsonSafe(LEGACY_FILES.details);
-  const hasLegacy = !!(legacyMain || legacyUsage || legacyDisabled || legacyDetails);
-
-  if (fresh && hasLegacy && !alreadyImported) {
-    const t0 = Date.now();
-    const backupDir = makeBackupDir("migrate-from-json");
-    for (const f of Object.values(LEGACY_FILES)) backupFile(f, backupDir);
-
-    try {
-      await adapter.transaction(async () => {
-        await importLegacyMain(adapter, legacyMain);
-        await importLegacyUsage(adapter, legacyUsage);
-        await importLegacyDisabled(adapter, legacyDisabled);
-        await importLegacyDetails(adapter, legacyDetails);
-        await writeMeta(adapter, "appVersion", getAppVersion());
-        await writeMeta(adapter, "backupSchemaVersion", SCHEMA_VERSION);
-        await writeMeta(adapter, "migratedAt", new Date().toISOString());
-      });
-    } catch (err) {
-      if (err instanceof MigrationAborted) {
-        console.error(`[DB][migrate] aborted: ${err.message} | legacy JSON kept | backup: ${backupDir}`);
-        return;
-      }
-      throw err;
-    }
-
-    try { fs.writeFileSync(MIGRATED_MARKER, new Date().toISOString()); } catch {}
-    pruneOldBackups();
-    console.log(`[DB][migrate] JSON → SQLite in ${Date.now() - t0}ms | legacy JSON kept at DATA_DIR | backup: ${backupDir}`);
-    return;
-  }
+  if (await importLegacyJsonOnce(adapter, fresh)) return;
 
   // Track app version for informational purposes only. App version bumps no
   // longer trigger a DB backup — only real schema changes (SCHEMA_VERSION) do.

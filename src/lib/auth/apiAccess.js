@@ -1,3 +1,5 @@
+import { trimTrailingSlashes } from "@/lib/util/text.js";
+
 // What a signed-in person who is NOT an administrator may reach.
 //
 // Everything under /api that is not public (src/dashboardGuard.js) is administrator-only
@@ -27,7 +29,7 @@ export const USER_API_RULES = [
 
 export function isUserApi(method, pathname) {
   const m = String(method || "GET").toUpperCase();
-  const p = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
+  const p = pathname.length > 1 ? trimTrailingSlashes(pathname) : pathname;
   return USER_API_RULES.some((r) => r.methods.includes(m) && r.pattern.test(p));
 }
 

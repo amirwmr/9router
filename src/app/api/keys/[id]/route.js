@@ -31,58 +31,61 @@ export async function GET(request, { params }) {
   }
 }
 
+const fail = (status, error) => NextResponse.json({ error }, { status });
+
+// The on/off part of an update: { data } to apply, or { status, error } to answer with.
+async function switchChange(isActive, existing, scope) {
+  if (isActive === undefined) return { data: {} };
+  // A person who was taken out of the team cannot switch the team's key back on.
+  if (scope && isActive === true && existing.teamId && !(await isMember(existing.teamId, scope.userId))) {
+    return { status: 403, error: "You are no longer a member of this key's team" };
+  }
+  if (typeof isActive !== "boolean") return { status: 400, error: "isActive must be true or false" };
+  if (!scope) return { data: { isActive, disabledByAdmin: !isActive } };
+  // A person cannot undo what an administrator switched off.
+  if (isActive && existing.disabledByAdmin) return { status: 403, error: "This key was disabled by an administrator" };
+  return { data: { isActive } };
+}
+
+// The administrator-only part: allow-list, limits, owner and team.
+async function adminChanges({ access, ownerUserId, teamId, limits }) {
+  const data = {};
+  if (access !== undefined) {
+    const checked = validateKeyAccessInput(access);
+    if (!checked.ok) return { status: 400, error: checked.error };
+    data.access = checked.value;
+  }
+  if (limits !== undefined) {
+    const checked = validateLimitsInput(limits, { withExpiry: true });
+    if (!checked.ok) return { status: 400, error: checked.error };
+    data.limits = checked.value;
+  }
+  if (ownerUserId !== undefined) data.ownerUserId = ownerUserId || null;
+  if (teamId !== undefined) {
+    if (teamId && !(await getTeamById(teamId))) return { status: 400, error: "Team not found" };
+    data.teamId = teamId || null;
+  }
+  return { data };
+}
+
 // PUT /api/keys/[id] - Update key (users: switch their own key on/off; admins: also the allow-list and the owner)
 export async function PUT(request, { params }) {
   try {
     const { id } = await params;
     const body = await request.json();
-    const { isActive, access, ownerUserId, teamId, limits } = body;
 
     const { scope, key: existing } = await loadVisibleKey(request, id);
-    if (!existing) {
-      return NextResponse.json({ error: "Key not found" }, { status: 404 });
-    }
+    if (!existing) return fail(404, "Key not found");
 
-    const updateData = {};
-    // A person who was taken out of the team cannot switch the team's key back on.
-    if (scope && isActive === true && existing.teamId && !(await isMember(existing.teamId, scope.userId))) {
-      return NextResponse.json({ error: "You are no longer a member of this key's team" }, { status: 403 });
-    }
-    if (isActive !== undefined) {
-      if (typeof isActive !== "boolean") {
-        return NextResponse.json({ error: "isActive must be true or false" }, { status: 400 });
-      }
-      if (scope) {
-        // A person cannot undo what an administrator switched off.
-        if (isActive && existing.disabledByAdmin) {
-          return NextResponse.json({ error: "This key was disabled by an administrator" }, { status: 403 });
-        }
-      } else {
-        updateData.disabledByAdmin = !isActive;
-      }
-      updateData.isActive = isActive;
-    }
-    if (access !== undefined || ownerUserId !== undefined || teamId !== undefined || limits !== undefined) {
-      if (scope) return NextResponse.json({ error: "Administrator access required" }, { status: 403 });
-    }
-    if (access !== undefined) {
-      const checked = validateKeyAccessInput(access);
-      if (!checked.ok) return NextResponse.json({ error: checked.error }, { status: 400 });
-      updateData.access = checked.value;
-    }
-    if (limits !== undefined) {
-      const checked = validateLimitsInput(limits, { withExpiry: true });
-      if (!checked.ok) return NextResponse.json({ error: checked.error }, { status: 400 });
-      updateData.limits = checked.value;
-    }
-    if (ownerUserId !== undefined) updateData.ownerUserId = ownerUserId || null;
-    if (teamId !== undefined) {
-      if (teamId && !(await getTeamById(teamId))) return NextResponse.json({ error: "Team not found" }, { status: 400 });
-      updateData.teamId = teamId || null;
-    }
+    const switched = await switchChange(body.isActive, existing, scope);
+    if (switched.error) return fail(switched.status, switched.error);
 
-    const updated = await updateApiKey(id, updateData);
+    const asksAdminFields = [body.access, body.ownerUserId, body.teamId, body.limits].some((v) => v !== undefined);
+    if (asksAdminFields && scope) return fail(403, "Administrator access required");
+    const admin = await adminChanges(body);
+    if (admin.error) return fail(admin.status, admin.error);
 
+    const updated = await updateApiKey(id, { ...switched.data, ...admin.data });
     return NextResponse.json({ key: keyForCaller(updated, scope) });
   } catch (error) {
     console.log("Error updating key:", error);

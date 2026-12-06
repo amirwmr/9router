@@ -1,14 +1,17 @@
 // Initial schema bootstrap. For fresh DB this creates all tables/indexes.
 // For existing DB at version 0 (legacy unstamped), it's idempotent (IF NOT EXISTS).
 import { TABLES, buildCreateTableSql } from "../schema.js";
+import { eachSerial } from "../helpers/serial.js";
 
-export default {
+const migration = {
   version: 1,
   name: "initial",
   async up(db) {
-    for (const [name, def] of Object.entries(TABLES)) {
+    await eachSerial(Object.entries(TABLES), async ([name, def]) => {
       await db.exec(buildCreateTableSql(name, def));
-      for (const idx of def.indexes || []) await db.exec(idx);
-    }
+      await eachSerial(def.indexes || [], (idx) => db.exec(idx));
+    });
   },
 };
+
+export default migration;
