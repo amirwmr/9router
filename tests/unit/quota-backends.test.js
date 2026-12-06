@@ -186,6 +186,29 @@ describe.each(backends)("quotas on $name", ({ name }) => {
     expect((await enforce.enforceQuotas({ key: null }, now)).ok).toBe(true);
   });
 
+  it("a key without a token budget costs no quota or team queries when its usage is saved", async () => {
+    const statements = [];
+    const orig = { get: adapter.get, all: adapter.all, run: adapter.run };
+    for (const m of ["get", "all", "run"]) adapter[m] = (sql, ...a) => { statements.push(String(sql)); return orig[m](sql, ...a); };
+    try {
+      const plain = await mkKey("unlimited-cost");
+      const rpmOnly = await mkKey("rpm-only", { rpm: 100 });
+      const budget = await mkKey("budgeted-cost", { dailyTokens: 10000 });
+      const save = (key, off) => db.saveRequestUsage({ provider: "openai", model: "gpt-x", apiKey: key.key, endpoint: "/v1/chat/completions", connectionId: "c", tokens: { prompt_tokens: 5, completion_tokens: 5 }, timestamp: new Date(Date.now() + 900 + off).toISOString() });
+      const touches = (re) => statements.some((q) => re.test(q));
+      for (const [key, off] of [[plain, 1], [rpmOnly, 2]]) {
+        statements.length = 0;
+        await save(key, off);
+        expect(touches(/quotaCounters|quotaLeases|FROM teams/i), key.name).toBe(false);
+      }
+      statements.length = 0;
+      await save(budget, 3);
+      expect(touches(/quotaCounters/i)).toBe(true);
+    } finally {
+      Object.assign(adapter, orig);
+    }
+  });
+
   it("end to end through the chat handler: usage is counted, then the next request is refused in the caller's shape", async () => {
     const key = await mkKey("e2e", { dailyTokens: 120 });
     core.fn.mockImplementation(async ({ apiKey }) => {

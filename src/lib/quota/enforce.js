@@ -6,7 +6,7 @@ import {
   getTokenCounters, admitRequest, acquireLease, releaseLease, addUsage,
 } from "../db/repos/quotaRepo.js";
 import {
-  LIMIT_LABELS, TOKEN_LIMIT_PERIOD, hasAnyLimit, resetsAt, chargedTokens,
+  LIMIT_LABELS, TOKEN_LIMIT_PERIOD, hasAnyLimit, hasTokenLimit, resetsAt, chargedTokens,
 } from "./limits.js";
 import { emit } from "../notify/events.js";
 
@@ -79,20 +79,26 @@ export async function enforceQuotas(ctx, now = new Date()) {
     }
   }
 
-  // 3. Open streams.
+  // 3. Open streams. A failure half way (database error on the second scope) must give back
+  //    the lease already taken, or it holds a slot until it expires.
   const leases = [];
   const release = async () => { await Promise.all(leases.splice(0).map((id) => releaseLease(id).catch(() => {}))); };
-  for (const s of limited) {
-    if (s.limits.maxConcurrent == null) continue;
-    const got = await acquireLease(s.scope, s.id, s.limits.maxConcurrent, now);
-    if (!got.ok) {
-      await release();
-      return fail({
-        status: 429, kind: "concurrency", limitKey: "maxConcurrent", scope: s.scope, retryAfter: 5, limit: s.limits.maxConcurrent,
-        message: `${scopeLabel(s)} already has ${fmt(s.limits.maxConcurrent)} stream(s) open (its ${LIMIT_LABELS.maxConcurrent}). Retry when one finishes.`,
-      });
+  try {
+    for (const s of limited) {
+      if (s.limits.maxConcurrent == null) continue;
+      const got = await acquireLease(s.scope, s.id, s.limits.maxConcurrent, now);
+      if (!got.ok) {
+        await release();
+        return fail({
+          status: 429, kind: "concurrency", limitKey: "maxConcurrent", scope: s.scope, retryAfter: 5, limit: s.limits.maxConcurrent,
+          message: `${scopeLabel(s)} already has ${fmt(s.limits.maxConcurrent)} stream(s) open (its ${LIMIT_LABELS.maxConcurrent}). Retry when one finishes.`,
+        });
+      }
+      leases.push(got.leaseId);
     }
-    leases.push(got.leaseId);
+  } catch (e) {
+    await release();
+    throw e;
   }
   return { ok: true, release };
 }
@@ -109,6 +115,8 @@ export async function recordQuotaUsage(who, tokens, { settings = {}, key = null,
   const targets = [{ scope: "key", id: who.keyId, name: key?.name || who.keyId, limits: key?.limits || {} }];
   if (who.teamId) targets.push({ scope: "team", id: who.teamId, name: team?.name || who.teamId, limits: team?.limits || {} });
   for (const t of targets) {
+    // Counters exist for token budgets only: a scope without one costs no database work.
+    if (!hasTokenLimit(t.limits)) continue;
     const crossings = await addUsage(t.scope, t.id, amount, t.limits, now);
     for (const c of crossings) {
       const reset = resetsAt(c.limitKey, now);
