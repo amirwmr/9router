@@ -21,17 +21,25 @@ export default function UsersPage() {
   const [rules, setRules] = useState({ adminUsers: "", adminGroups: "", groupsClaim: "" });
   const [saved, setSaved] = useState("");
 
-  const load = useCallback(async () => {
-    const [u, s] = await Promise.all([fetch("/api/users", { cache: "no-store" }), fetch("/api/settings", { cache: "no-store" })]);
-    if (!u.ok) { setError("Could not load users."); return; }
-    setData(await u.json());
-    if (s.ok) {
-      const st = await s.json();
-      const list = (v) => (Array.isArray(v) ? v.join(", ") : v || "");
-      setRules({ adminUsers: list(st.adminUsers), adminGroups: list(st.adminGroups), groupsClaim: st.groupsClaim || "" });
-    }
-  }, []);
-  useEffect(() => { load(); }, [load]);
+  const [tick, setTick] = useState(0);
+  const load = useCallback(() => setTick((t) => t + 1), []);
+  useEffect(() => {
+    let alive = true;
+    Promise.all([fetch("/api/users", { cache: "no-store" }), fetch("/api/settings", { cache: "no-store" })])
+      .then(async ([u, s]) => {
+        if (!u.ok) throw new Error("Could not load users.");
+        const users = await u.json();
+        const st = s.ok ? await s.json() : null;
+        if (!alive) return;
+        setData(users);
+        if (st) {
+          const list = (v) => (Array.isArray(v) ? v.join(", ") : v || "");
+          setRules({ adminUsers: list(st.adminUsers), adminGroups: list(st.adminGroups), groupsClaim: st.groupsClaim || "" });
+        }
+      })
+      .catch((e) => { if (alive) setError(e.message); });
+    return () => { alive = false; };
+  }, [tick]);
 
   const patch = async (id, body) => {
     const res = await fetch(`/api/users/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
