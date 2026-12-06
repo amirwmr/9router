@@ -72,8 +72,22 @@ function buildPoolConfig(url) {
   return config;
 }
 
+const CHANNEL_RE = /^[a-z_][a-z0-9_]{0,62}$/;
+const LISTEN_BACKOFF_MAX_MS = 5000;
+
+export class LockTimeoutError extends Error {
+  constructor(name, timeoutMs) {
+    super(`timed out after ${timeoutMs}ms waiting for lock "${name}"`);
+    this.name = "LockTimeoutError";
+    this.lockName = name;
+  }
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 export async function createPostgresAdapter(url) {
-  const pool = new pg.Pool(buildPoolConfig(url));
+  const poolConfig = buildPoolConfig(url);
+  const pool = new pg.Pool(poolConfig);
   // An idle client can be dropped by the server (restart, failover). Do not crash.
   pool.on("error", (e) => console.warn(`[DB] idle PostgreSQL client error: ${e.message}`));
 
@@ -94,6 +108,46 @@ export async function createPostgresAdapter(url) {
     const t = translateSql(sql);
     if (t.skip) return { rows: [], rowCount: 0 };
     return target().query({ text: t.text, values: params });
+  }
+
+  // One dedicated connection carries every LISTEN of this process and reconnects by
+  // itself with a capped backoff.
+  const listeners = new Map(); // channel -> Set<handler>
+  let listenClient = null;
+  let listenConnecting = null;
+  let listenerBackoff = 250;
+  let closing = false;
+
+  function fanOut(channel, payload) {
+    for (const fn of listeners.get(channel) || []) {
+      try { fn(payload); } catch (e) { console.warn(`[DB] listener for ${channel} failed: ${e.message}`); }
+    }
+  }
+
+  function ensureListener() {
+    if (listenClient) return Promise.resolve();
+    if (!listenConnecting) {
+      listenConnecting = (async () => {
+        const c = new pg.Client({ ...poolConfig, keepAlive: true, keepAliveInitialDelayMillis: 10_000 });
+        const drop = () => {
+          if (listenClient !== c) return;
+          listenClient = null;
+          if (closing) return;
+          setTimeout(() => {
+            ensureListener().then(() => { for (const ch of listeners.keys()) fanOut(ch, null); }).catch(() => {});
+          }, listenerBackoff).unref?.();
+          listenerBackoff = Math.min(listenerBackoff * 2, LISTEN_BACKOFF_MAX_MS);
+        };
+        c.on("notification", (m) => fanOut(m.channel, m.payload ?? ""));
+        c.on("error", drop);
+        c.on("end", drop);
+        await c.connect();
+        for (const ch of listeners.keys()) await c.query(`LISTEN ${ch}`);
+        listenClient = c;
+        listenerBackoff = 250;
+      })().finally(() => { listenConnecting = null; });
+    }
+    return listenConnecting;
   }
 
   const adapter = {
@@ -158,7 +212,105 @@ export async function createPostgresAdapter(url) {
     async lock(name) {
       const store = txContext.getStore();
       if (!store) throw new Error("[DB] lock() must be called inside transaction()");
-      await store.client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`9router:${name}`]);
+      await store.client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`9router:tx:${name}`]);
+    },
+
+    // ── Cluster coordination (several instances on one database) ───────────────
+    // These use session-level advisory locks and LISTEN/NOTIFY, so they work through
+    // any PostgreSQL, but not through a transaction-pooling proxy (PgBouncer in
+    // transaction mode): connect those through a session-mode port.
+
+    // Run fn while holding a cluster-wide mutex called `name`. Waits up to timeoutMs
+    // (LockTimeoutError after that). The lock is tied to its own connection, outside the
+    // pool (so waiters can never starve the queries that fn itself needs), and is freed
+    // even if this process dies mid-way.
+    async withAdvisoryLock(name, fn, { timeoutMs = 60_000, pollMs = 100 } = {}) {
+      const key = `9router:lock:${name}`;
+      const client = new pg.Client(poolConfig);
+      client.on("error", () => {}); // a dead lock connection surfaces through the query below
+      await client.connect();
+      let held = false;
+      try {
+        const deadline = Date.now() + timeoutMs;
+        for (;;) {
+          const { rows } = await client.query("SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS ok", [key]);
+          if (rows[0].ok) { held = true; break; }
+          if (Date.now() >= deadline) throw new LockTimeoutError(name, timeoutMs);
+          await sleep(pollMs);
+        }
+        return await fn();
+      } finally {
+        if (held) {
+          try { await client.query("SELECT pg_advisory_unlock(hashtextextended($1, 0))", [key]); } catch {}
+        }
+        // Closing the connection frees the lock server-side even if the unlock failed.
+        await client.end().catch(() => {});
+      }
+    },
+
+    // Try to become the single holder of `name`. Resolves to null when someone else
+    // holds it, otherwise to a handle that keeps a dedicated connection open; the
+    // role is lost when that connection ends (process death, network, restart), at
+    // which point onLost() is called and another instance can take over.
+    async tryAcquireLeadership(name, onLost) {
+      const key = `9router:leader:${name}`;
+      const client = new pg.Client({ ...poolConfig, keepAlive: true, keepAliveInitialDelayMillis: 10_000 });
+      let lost = false;
+      const markLost = () => {
+        if (lost) return;
+        lost = true;
+        try { onLost?.(); } catch {}
+      };
+      client.on("error", markLost);
+      client.on("end", markLost);
+      try {
+        await client.connect();
+        const { rows } = await client.query("SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS ok", [key]);
+        if (!rows[0].ok) {
+          lost = true; // not ours: do not report a loss
+          await client.end().catch(() => {});
+          return null;
+        }
+      } catch (e) {
+        lost = true;
+        await client.end().catch(() => {});
+        throw e;
+      }
+      return {
+        // Round trip on the held connection; a dead one marks the role as lost.
+        async check() {
+          if (lost) return false;
+          try { await client.query("SELECT 1"); return true; } catch { markLost(); return false; }
+        },
+        async release() {
+          if (lost) return;
+          lost = true;
+          try { await client.query("SELECT pg_advisory_unlock(hashtextextended($1, 0))", [key]); } catch {}
+          await client.end().catch(() => {});
+        },
+      };
+    },
+
+    // Publish a message to every instance listening on `channel` (including this
+    // one). Inside a transaction it is delivered at COMMIT.
+    async notify(channel, payload = "") {
+      if (!CHANNEL_RE.test(channel)) throw new Error(`[DB] invalid channel name: ${channel}`);
+      await target().query("SELECT pg_notify($1, $2)", [channel, String(payload)]);
+    },
+
+    // Subscribe to a channel. handler(payload) gets the string passed to notify(),
+    // or null after the listener connection had to be re-established (messages sent
+    // meanwhile are lost, so treat null as "anything may have changed"). Returns an
+    // unsubscribe function.
+    async listen(channel, handler) {
+      if (!CHANNEL_RE.test(channel)) throw new Error(`[DB] invalid channel name: ${channel}`);
+      let set = listeners.get(channel);
+      const first = !set;
+      if (!set) { set = new Set(); listeners.set(channel, set); }
+      set.add(handler);
+      await ensureListener();
+      if (first && listenClient) await listenClient.query(`LISTEN ${channel}`);
+      return () => { set.delete(handler); };
     },
 
     async tableColumns(table) {
@@ -170,7 +322,11 @@ export async function createPostgresAdapter(url) {
     },
 
     async ping() { await pool.query("SELECT 1"); return true; },
-    async close() { await pool.end(); },
+    async close() {
+      closing = true;
+      if (listenClient) { const c = listenClient; listenClient = null; await c.end().catch(() => {}); }
+      await pool.end();
+    },
   };
   return adapter;
 }
