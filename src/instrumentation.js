@@ -17,5 +17,9 @@ export async function register() {
     const { startLeaderElection } = await import("@/lib/cluster/leader.js");
     startClusterEvents();
     startLeaderElection();
+
+    // Notification webhook (key requests, quota warnings, expiring keys).
+    const { startNotifications } = await import("@/lib/notify/index.js");
+    startNotifications();
   }
 }
