@@ -39,6 +39,7 @@ Administrators additionally get the **Users** page: people, role (with the reaso
 ## Keys and usage
 
 * `apiKeys.ownerUserId`: NULL for every key that existed before (installation-wide); keys created by an SSO administrator belong to that administrator.
+* A disabled person's keys stop working at once (and work again when re-enabled).
 * Rotation writes a new key string and keeps the old one in `retiredKeys` (not valid for authentication) so history stays attributed.
 * `usageHistory.keyId` / `userId` are filled when a request's usage is saved (one indexed lookup by key). Per-user usage is aggregated in SQL (`/api/me`, `/api/users/<id>`). Rows from before this feature are not attributed.
 
@@ -56,3 +57,47 @@ Nothing here keeps state in memory: users, roles and keys are read from the data
 * The role is never read from the cookie.
 * A user's `/api/keys` response contains their own keys' full strings (they are the owner). Other people's keys are never returned.
 * Removing yourself from `ADMIN_USERS` while it is the only rule locks SSO administrators out: keep the break-glass password, or an administrator promoted by hand.
+
+# Teams
+
+A **team** has members and its **own provider accounts**. Every key belongs to one user and (once teams exist) one team, and a request made with a team's key can only be served by that team's accounts. Use it so that each team runs its own Claude Code accounts and nobody ends up on somebody else's subscription.
+
+## Model
+
+| | |
+| --- | --- |
+| Team | name (unique), description, optional **IdP group** |
+| Members | people (`source` `manual` or `idp`); a person can be in several teams |
+| Connection | `teamId` (at most one team) or `teamShared: true` (every team), stored with the connection; neither = unassigned |
+| Key | `apiKeys.teamId`; `usageHistory.teamId` is filled from the key when usage is saved |
+
+## Who can use which account
+
+| Caller | Sees |
+| --- | --- |
+| key of team T | connections of T + connections marked **shared** |
+| key without a team (installation keys, internal calls, no key) | connections that belong to **no team** + shared |
+
+So team accounts are never reachable by installation keys either. With no team defined, no connection has a team and every key sees every account exactly as before.
+
+Enforced in `getProviderCredentials` (`src/sse/services/auth.js`): the filter runs before availability, rate-limit locks, fallback and the round-robin choice, so a fallback, a retry or a combo member can never pick another team's account. The caller's team comes from `AsyncLocalStorage` set once per request by `withRequestContext` (`src/sse/services/requestContext.js`), wrapped around every `/v1` entry handler (chat, embeddings, images, TTS, STT, search, fetch, systemone, video, Gemini-native), so nothing has to be threaded through call chains and a code path that has no context behaves like an installation key (sees no team account) - it fails closed.
+
+When a team has no account for the provider in the request: HTTP 403 `Your team "T" has no <provider> account. Ask an administrator to assign one to the team.` (and combos move on to the next member). When its accounts exist but are all rate-limited, the usual 503 with a reset time.
+
+## Keys
+
+* A user who is in a team gets that team for new keys (one team: automatic; several: `teamId` required; none while teams exist: refused). Administrators can create keys for any team or none, and move a key to another team.
+* Removing a person from a team switches off the keys they had in it, and they cannot switch them back on. Deleting a team switches its keys off (they keep the dead team id, never "no team") and releases its accounts.
+* A team linked to an **IdP group** gets members at sign-in (added when the group claim contains it, removed again when it no longer does). Only memberships created that way are ever removed; the ones an administrator added stay.
+
+## Dashboard
+
+* **Teams** (admin): create, link a group, members, assign accounts, usage per member, keys.
+* **Provider connection editor** (admin): a Team select (no team / shared / a team).
+* **My keys & usage** (user): their teams, the providers each team has, the team's 30-day usage (no other team, no per-member numbers).
+
+## Not covered
+
+* `/v1/models` lists models by key access (allow-list), not by which accounts a team has.
+* Interactive provider logins add connections as unassigned; assign them afterwards.
+* Budgets per team: see the quota feature (`MULTI_USER.md` is extended there).
