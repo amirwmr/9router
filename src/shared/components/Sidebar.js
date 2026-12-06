@@ -34,6 +34,7 @@ const navItems = [
 const adminItems = [
   { href: "/dashboard/users", label: "Users", icon: "group" },
   { href: "/dashboard/teams", label: "Teams", icon: "groups" },
+  { href: "/dashboard/key-requests", label: "Key requests", icon: "inbox" },
 ];
 
 // What a person who signed in through SSO and is not an administrator sees.
