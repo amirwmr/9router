@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getUserById, updateUser, getApiKeys, listUsers, getSettings } from "@/lib/localDb";
+import { parseDays } from "@/lib/util/text.js";
 import { effectiveRole } from "@/lib/auth/roles";
 import { isPasswordLoginBlocked } from "@/lib/auth/passwordLogin";
 import { getUserUsage } from "@/lib/db/repos/userUsageRepo.js";
@@ -12,7 +13,7 @@ export async function GET(request, { params }) {
   const user = await getUserById(id);
   if (!user) return NextResponse.json({ error: "User not found" }, { status: 404 });
   const url = new URL(request.url);
-  const days = Math.min(Math.max(parseInt(url.searchParams.get("days") || "30", 10) || 30, 0), 365);
+  const days = parseDays(url.searchParams.get("days"));
   return NextResponse.json({
     user,
     keys: await getApiKeys({ ownerUserId: id }),

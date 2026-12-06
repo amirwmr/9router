@@ -45,8 +45,8 @@ export function matchesAdminRules(user, rules) {
   const wanted = names.map((v) => String(v || "").trim().toLowerCase()).filter(Boolean);
   if (wanted.some((n) => rules.users.includes(n))) return true;
   // Keycloak sends "/team/admins": compare the whole path, with or without the leading slash.
-  const ruleGroups = rules.groups.map(stripSlashes);
-  return (user?.groups || []).some((g) => ruleGroups.includes(stripSlashes(String(g).trim().toLowerCase())));
+  const ruleGroups = new Set(rules.groups.map(stripSlashes));
+  return (user?.groups || []).some((g) => ruleGroups.has(stripSlashes(String(g).trim().toLowerCase())));
 }
 
 /**
