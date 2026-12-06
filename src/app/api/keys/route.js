@@ -3,6 +3,7 @@ import { getApiKeys, createApiKey, getSettings } from "@/lib/localDb";
 import { resolveMemberTeam, resolveAdminTeam } from "@/lib/auth/teamChoice.js";
 import { getConsistentMachineId } from "@/shared/utils/machineId";
 import { resolvePrincipal, userScope } from "@/lib/auth/principal";
+import { keyForCaller } from "@/lib/auth/keyView";
 
 export const dynamic = "force-dynamic";
 
@@ -11,7 +12,7 @@ export async function GET(request) {
   try {
     const scope = await userScope(request);
     const keys = await getApiKeys(scope ? { ownerUserId: scope.userId } : {});
-    return NextResponse.json({ keys });
+    return NextResponse.json({ keys: keys.map((k) => keyForCaller(k, scope)) });
   } catch (error) {
     console.log("Error fetching keys:", error);
     return NextResponse.json({ error: "Failed to fetch keys" }, { status: 500 });
