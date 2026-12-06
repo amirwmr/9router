@@ -12,7 +12,7 @@ This page lists what each instance keeps in its own memory, what that does when 
 | `JWT_SECRET` (recommended) | Dashboard cookie key. If unset, a key is generated once and stored in the database, so it is shared anyway; set it to keep the key out of the database. |
 | `INITIAL_PASSWORD` | Used until a password is saved in the database. |
 | `TRUST_PROXY=true` | Behind a load balancer that overwrites `X-Forwarded-For`. Without it every client shares one login-lockout bucket (`unknown`). |
-| `INSTANCE_ID` (optional) | Name in logs and `/api/health/ready`, e.g. the pod name. |
+| `INSTANCE_ID` (optional) | Name in logs and `/api/health/ready`, e.g. the pod name. Cache-invalidation events are tagged with a separate random per-process token, so replicas that share one literal id still hear each other. |
 | `LEADER_RETRY_MS` (optional, 5000) | How often a non-leader tries to take over. |
 | `DISABLE_SELF_UPDATE` | Already the default inside a container (see below). |
 | Probes | Liveness `GET /api/health` (never touches the database). Readiness `GET /api/health/ready` (503 when the database is unreachable). |
@@ -42,7 +42,7 @@ Risk is what goes wrong with two or more instances behind a load balancer. "Fixe
 | Quota auto-ping scheduler | `shared/services/quotaAutoPing.js` | Every instance pings the same accounts. | **Fixed**: leader-only. |
 | Tunnel, Tailscale, MITM auto-start and watchdogs | `shared/services/initializeApp.js`, `lib/tunnel`, `mitm` | They are bound to the host (processes, hosts file, DNS) but their on/off flags are shared settings, so every instance would start them. | **Fixed (limited)**: auto-start only on the leader. They do not fit containers; leave them off in a cluster. |
 | Dashboard login cookie key | `lib/auth/dashboardSession.js` | Without `JWT_SECRET` each instance generated its own key in its own `DATA_DIR`: a login on one is rejected by the next. | **Fixed**: with a shared database and no `JWT_SECRET`, the key is generated once (under lock) and stored in `_meta`. |
-| Login lockout counters | `lib/auth/loginLimiter.js` | Per-instance map: the brute-force allowance is multiplied by N. | **Fixed**: counters in the database (`kv` scope `loginAttempts`, serialised per client by lock) when shared. |
+| Login lockout counters | `lib/auth/loginLimiter.js` | Per-instance map: the brute-force allowance is multiplied by N. | **Fixed**: counters in the database (`kv` scope `loginAttempts`, updated by compare-and-set per client: no lock and no connection outside the pool, so a flood of failed logins cannot exhaust connections; expired entries are swept) when shared. |
 | Pricing cache (5 s TTL) | `db/repos/pricingRepo.js` | A price edit on one instance is stale on the others for up to 5 s. | **Fixed**: invalidated on every instance through `events`. |
 | Observability config cache (5 s TTL) | `db/repos/requestDetailsRepo.js` | Same, for the request-log switch. | **Fixed**: invalidated by the `settings` event. |
 | Dashboard live stats (`statsEmitter`, SSE) | `db/repos/usageRepo.js`, `api/usage/stream` | A dashboard connected to instance A never hears about requests served by B. | **Fixed**: the coalesced `update` event is relayed (`usage` event), the dashboard then reads the shared database. |
@@ -68,7 +68,7 @@ Risk is what goes wrong with two or more instances behind a load balancer. "Fixe
 
 - Database down: `/api/health/ready` returns 503 (take the instance out of rotation); `/api/health` stays 200. Requests that need the database fail; nothing falls back to local state.
 - Leader dies or loses its database connection: the lock is released with the connection; another instance becomes leader within `LEADER_RETRY_MS` and starts the jobs. Jobs stop on the instance that lost the role.
-- Event listener connection lost: it reconnects with backoff and tells subscribers to drop their caches.
+- Event listener connection lost: it keeps retrying with a capped backoff (also when the server is down for longer than the first retries) and tells subscribers to drop their caches once it is back.
 
 ## Testing it
 
