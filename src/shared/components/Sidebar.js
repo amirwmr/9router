@@ -33,6 +33,7 @@ const navItems = [
 // Administrator-only pages of the multi-user setup.
 const adminItems = [
   { href: "/dashboard/users", label: "Users", icon: "group" },
+  { href: "/dashboard/teams", label: "Teams", icon: "groups" },
 ];
 
 // What a person who signed in through SSO and is not an administrator sees.
