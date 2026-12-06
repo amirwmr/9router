@@ -4,6 +4,9 @@ import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
 import { getMeta, setMeta } from "../helpers/metaStore.js";
 import { publish, subscribe } from "../../cluster/events.js";
 import { resolveKeyIdentity } from "./apiKeysRepo.js";
+import { getSettings } from "./settingsRepo.js";
+import { getTeamById } from "./teamsRepo.js";
+import { recordQuotaUsage } from "../../quota/enforce.js";
 
 function maskApiKey(key) {
   if (!key || typeof key !== "string") return null;
@@ -323,6 +326,20 @@ export async function saveRequestUsage(entry) {
       );
       inserted = true;
     });
+
+    if (inserted && who?.keyId) {
+      // Count it against the key's and the team's budgets. Never lets a failure here lose the usage row.
+      try {
+        const team = who.teamId ? await getTeamById(who.teamId) : null;
+        await recordQuotaUsage(who, entry.tokens, {
+          settings: await getSettings(),
+          key: { name: who.keyName, limits: who.limits },
+          team,
+        });
+      } catch (e) {
+        console.warn("[Quota] could not record usage:", e.message);
+      }
+    }
 
     if (inserted) {
       pushToRing(entry);
