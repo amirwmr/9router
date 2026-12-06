@@ -38,8 +38,9 @@ export async function addCustomModel({ providerAlias, id, type = "llm", name, ca
     ? upstreamModelId.trim()
     : null;
   let added = false;
-  db.transaction(() => {
-    const row = db.get(`SELECT value FROM kv WHERE scope = 'customModels' AND key = ?`, [k]);
+  await db.transaction(async () => {
+    await db.lock("customModels");
+    const row = await db.get(`SELECT value FROM kv WHERE scope = 'customModels' AND key = ?`, [k]);
     if (row) {
       const prev = parseJson(row.value) || {};
       const next = {
@@ -49,7 +50,7 @@ export async function addCustomModel({ providerAlias, id, type = "llm", name, ca
         ...(transport ? { transport } : {}),
         ...(cleanUpstream ? { upstreamModelId: cleanUpstream } : {}),
       };
-      db.run(`UPDATE kv SET value = ? WHERE scope = 'customModels' AND key = ?`, [stringifyJson(next), k]);
+      await db.run(`UPDATE kv SET value = ? WHERE scope = 'customModels' AND key = ?`, [stringifyJson(next), k]);
       return;
     }
     const value = stringifyJson({
@@ -61,7 +62,7 @@ export async function addCustomModel({ providerAlias, id, type = "llm", name, ca
       ...(transport ? { transport } : {}),
       ...(cleanUpstream ? { upstreamModelId: cleanUpstream } : {}),
     });
-    db.run(`INSERT INTO kv(scope, key, value) VALUES('customModels', ?, ?)`, [k, value]);
+    await db.run(`INSERT INTO kv(scope, key, value) VALUES('customModels', ?, ?)`, [k, value]);
     added = true;
   });
   return added;

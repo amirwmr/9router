@@ -65,9 +65,9 @@ function connToRow(c) {
   };
 }
 
-function upsert(db, c) {
+async function upsert(db, c) {
   const r = connToRow(c);
-  db.run(
+  await db.run(
     `INSERT INTO providerConnections(id, provider, authType, name, email, priority, isActive, data, createdAt, updatedAt)
      VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
@@ -96,7 +96,7 @@ export async function getProviderConnections(filter = {}) {
   if (filter.provider) { where.push("provider = ?"); params.push(filter.provider); }
   if (filter.isActive !== undefined) { where.push("isActive = ?"); params.push(filter.isActive ? 1 : 0); }
   const sql = `SELECT * FROM providerConnections${where.length ? ` WHERE ${where.join(" AND ")}` : ""}`;
-  const rows = db.all(sql, params);
+  const rows = await db.all(sql, params);
   const list = rows.map(rowToConn);
   list.sort((a, b) => (a.priority || 999) - (b.priority || 999));
   return list;
@@ -104,7 +104,7 @@ export async function getProviderConnections(filter = {}) {
 
 export async function getProviderConnectionById(id) {
   const db = await getAdapter();
-  const row = db.get(`SELECT * FROM providerConnections WHERE id = ?`, [id]);
+  const row = await db.get(`SELECT * FROM providerConnections WHERE id = ?`, [id]);
   return rowToConn(row);
 }
 
@@ -117,19 +117,19 @@ export async function getProviderConnectionById(id) {
 // MAX(priority)+1, which sorts after every existing row, so the order is
 // identical with or without the rewrite. Skipping it there is what makes
 // import O(1) per key instead of O(pool) — see createProviderConnection.
-function reorderInTx(db, providerId) {
-  const list = db.all(`SELECT * FROM providerConnections WHERE provider = ?`, [providerId]).map(rowToConn);
+async function reorderInTx(db, providerId) {
+  const list = (await db.all(`SELECT * FROM providerConnections WHERE provider = ?`, [providerId])).map(rowToConn);
   list.sort((a, b) => {
     const pDiff = (a.priority || 0) - (b.priority || 0);
     if (pDiff !== 0) return pDiff;
     return new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0);
   });
-  list.forEach((c, i) => {
+  for (const [i, c] of list.entries()) {
     const want = i + 1;
     if ((c.priority || 0) !== want) {
-      db.run(`UPDATE providerConnections SET priority = ? WHERE id = ?`, [want, c.id]);
+      await db.run(`UPDATE providerConnections SET priority = ? WHERE id = ?`, [want, c.id]);
     }
-  });
+  }
 }
 
 export async function createProviderConnection(data) {
@@ -137,7 +137,8 @@ export async function createProviderConnection(data) {
   const now = new Date().toISOString();
   let result;
 
-  db.transaction(() => {
+  await db.transaction(async () => {
+    await db.lock("providerConnections");
     // apikey connections are deduped by name and need only the current max
     // priority, so query for those directly instead of loading the whole pool
     // (O(pool) per key — the other half of the import cost in #4311). The oauth
@@ -145,13 +146,13 @@ export async function createProviderConnection(data) {
     // inside providerSpecificData and have no single-column equivalent.
     const isApikey = data.authType === "apikey" && !!data.name;
     const all = isApikey
-      ? db.all(
+      ? (await db.all(
           `SELECT * FROM providerConnections WHERE provider = ? AND authType = ? AND name = ?`,
           [data.provider, "apikey", data.name]
-        ).map(rowToConn)
-      : db.all(`SELECT * FROM providerConnections WHERE provider = ?`, [data.provider]).map(rowToConn);
+        )).map(rowToConn)
+      : (await db.all(`SELECT * FROM providerConnections WHERE provider = ?`, [data.provider])).map(rowToConn);
     const poolSize = isApikey
-      ? db.get(`SELECT COUNT(*) AS n FROM providerConnections WHERE provider = ?`, [data.provider])?.n ?? all.length
+      ? (await db.get(`SELECT COUNT(*) AS n FROM providerConnections WHERE provider = ?`, [data.provider]))?.n ?? all.length
       : all.length;
 
     let existing = null;
@@ -211,7 +212,7 @@ export async function createProviderConnection(data) {
       }
       const normalized = resetHealthStateOnActivation(existing, data);
       const merged = { ...existing, ...normalized, updatedAt: now };
-      upsert(db, merged);
+      await upsert(db, merged);
       result = merged;
       return;
     }
@@ -225,7 +226,7 @@ export async function createProviderConnection(data) {
       // MAX(priority)+1 in SQL rather than a reduce over the loaded pool: the
       // apikey path no longer has the whole pool in memory, and the aggregate
       // is served by the index instead of a row scan. #4311
-      const maxRow = db.get(`SELECT MAX(priority) AS m FROM providerConnections WHERE provider = ?`, [data.provider]);
+      const maxRow = await db.get(`SELECT MAX(priority) AS m FROM providerConnections WHERE provider = ?`, [data.provider]);
       connectionPriority = (maxRow?.m || 0) + 1;
     }
 
@@ -247,7 +248,7 @@ export async function createProviderConnection(data) {
     }
     if (data.email !== undefined) conn.email = data.email;
 
-    upsert(db, conn);
+    await upsert(db, conn);
     // No reorderInTx here. `conn.priority` is already MAX(priority)+1, so the
     // row sorts last and the resulting order is what reorderInTx would have
     // produced anyway. The rewrite cost ~2N statements per insert — O(pool) —
@@ -263,14 +264,15 @@ export async function createProviderConnection(data) {
 export async function updateProviderConnection(id, data) {
   const db = await getAdapter();
   let result;
-  db.transaction(() => {
-    const row = db.get(`SELECT * FROM providerConnections WHERE id = ?`, [id]);
+  await db.transaction(async () => {
+    await db.lock("providerConnections");
+    const row = await db.get(`SELECT * FROM providerConnections WHERE id = ?`, [id]);
     if (!row) { result = null; return; }
     const existing = rowToConn(row);
     const normalized = resetHealthStateOnActivation(existing, data);
     const merged = { ...existing, ...normalized, updatedAt: new Date().toISOString() };
-    upsert(db, merged);
-    if (data.priority !== undefined) reorderInTx(db, existing.provider);
+    await upsert(db, merged);
+    if (data.priority !== undefined) await reorderInTx(db, existing.provider);
     result = merged;
   });
   return result;
@@ -279,11 +281,12 @@ export async function updateProviderConnection(id, data) {
 export async function deleteProviderConnection(id) {
   const db = await getAdapter();
   let ok = false;
-  db.transaction(() => {
-    const row = db.get(`SELECT provider FROM providerConnections WHERE id = ?`, [id]);
+  await db.transaction(async () => {
+    await db.lock("providerConnections");
+    const row = await db.get(`SELECT provider FROM providerConnections WHERE id = ?`, [id]);
     if (!row) return;
-    db.run(`DELETE FROM providerConnections WHERE id = ?`, [id]);
-    reorderInTx(db, row.provider);
+    await db.run(`DELETE FROM providerConnections WHERE id = ?`, [id]);
+    await reorderInTx(db, row.provider);
     ok = true;
   });
   return ok;
@@ -291,14 +294,17 @@ export async function deleteProviderConnection(id) {
 
 export async function deleteProviderConnectionsByProvider(providerId) {
   const db = await getAdapter();
-  const before = db.get(`SELECT COUNT(*) AS n FROM providerConnections WHERE provider = ?`, [providerId]);
-  db.run(`DELETE FROM providerConnections WHERE provider = ?`, [providerId]);
+  const before = await db.get(`SELECT COUNT(*) AS n FROM providerConnections WHERE provider = ?`, [providerId]);
+  await db.run(`DELETE FROM providerConnections WHERE provider = ?`, [providerId]);
   return before?.n || 0;
 }
 
 export async function reorderProviderConnections(providerId) {
   const db = await getAdapter();
-  db.transaction(() => reorderInTx(db, providerId));
+  await db.transaction(async () => {
+    await db.lock("providerConnections");
+    await reorderInTx(db, providerId);
+  });
 }
 
 export async function cleanupProviderConnections() {
@@ -311,8 +317,9 @@ export async function cleanupProviderConnections() {
     "consecutiveUseCount",
   ];
   let cleaned = 0;
-  db.transaction(() => {
-    const rows = db.all(`SELECT * FROM providerConnections`);
+  await db.transaction(async () => {
+    await db.lock("providerConnections");
+    const rows = await db.all(`SELECT * FROM providerConnections`);
     for (const row of rows) {
       const conn = rowToConn(row);
       let dirty = false;
@@ -326,7 +333,7 @@ export async function cleanupProviderConnections() {
         cleaned++;
         dirty = true;
       }
-      if (dirty) upsert(db, conn);
+      if (dirty) await upsert(db, conn);
     }
   });
   return cleaned;

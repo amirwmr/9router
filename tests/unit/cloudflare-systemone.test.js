@@ -140,16 +140,17 @@ describe("aliasRepo.addCustomModel upstreamModelId persistence (#5748)", () => {
     vi.resetModules();
     vi.doMock("../../src/lib/db/driver.js", () => ({
       getAdapter: async () => ({
-        transaction: (fn) => fn(),
-        get: (_sql, [key]) => (store.has(key) ? { value: store.get(key) } : undefined),
-        run: (sql, params) => {
+        transaction: async (fn) => fn(),
+        lock: async () => {},
+        get: async (_sql, [key]) => (store.has(key) ? { value: store.get(key) } : undefined),
+        run: async (sql, params) => {
           if (sql.startsWith("INSERT")) {
             store.set(params[0], params[1]);
           } else if (sql.startsWith("UPDATE")) {
             store.set(params[1], params[0]);
           }
         },
-        all: () => [...store.entries()].map(([key, value]) => ({ key, value })),
+        all: async () => [...store.entries()].map(([key, value]) => ({ key, value })),
       }),
     }));
 

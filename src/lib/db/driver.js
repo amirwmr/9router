@@ -1,5 +1,6 @@
 import { ensureDirs, DATA_FILE } from "./paths.js";
 import { stripNullBytes } from "./helpers/nullBytes.js";
+import { wrapSqliteAsync } from "./adapters/asyncSqlite.js";
 
 // Use global to survive Next.js dev hot-reload (module state resets on reload)
 if (!global._dbAdapter) global._dbAdapter = { instance: null, initPromise: null, logged: false };
@@ -86,11 +87,12 @@ async function initAdapter() {
   // Order per runtime:
   //   Bun:  bun:sqlite → sql.js
   //   Node: better-sqlite3 → node:sqlite (≥22.5) → sql.js
-  let adapter = await tryBunSqlite();
-  if (!adapter) adapter = await tryBetterSqlite();
-  if (!adapter) adapter = await tryNodeSqlite();
-  if (!adapter) adapter = await trySqlJs();
-  if (!adapter) throw new Error("[DB] No SQLite driver available (bun/better/node/sql.js all failed)");
+  let sync = await tryBunSqlite();
+  if (!sync) sync = await tryBetterSqlite();
+  if (!sync) sync = await tryNodeSqlite();
+  if (!sync) sync = await trySqlJs();
+  if (!sync) throw new Error("[DB] No SQLite driver available (bun/better/node/sql.js all failed)");
+  let adapter = wrapSqliteAsync(sync);
 
   adapter = withNullByteSafeParams(adapter);
 
