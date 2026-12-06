@@ -1,3 +1,4 @@
+import { withRequestContext } from "@/sse/services/requestContext.js";
 import { handleVideoGet } from "@/sse/handlers/videoGeneration.js";
 
 export async function OPTIONS() {
@@ -13,5 +14,5 @@ export async function OPTIONS() {
 /** GET /v1/videos/{request_id} - poll async video job status (xAI Grok Imagine) */
 export async function GET(request, { params }) {
   const { id } = await params;
-  return await handleVideoGet(request, id);
+  return await withRequestContext(handleVideoGet)(request, id);
 }
