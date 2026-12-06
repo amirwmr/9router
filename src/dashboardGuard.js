@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { getSettings, validateApiKey } from "@/lib/localDb";
 import { getConsistentMachineId } from "@/shared/utils/machineId";
-import { verifyDashboardAuthToken } from "@/lib/auth/dashboardSession";
+import { resolvePrincipal, isAdmin } from "@/lib/auth/principal";
+import { isUserApi, isUserPage, USER_HOME } from "@/lib/auth/apiAccess";
 import { hasTrustedPeerHeaders } from "@/lib/auth/trustedPeer";
 
 const CLI_TOKEN_HEADER = "x-9r-cli-token";
@@ -171,11 +172,6 @@ async function canAccessLocalOnlyRoute(request) {
   return false;
 }
 
-async function hasValidToken(request) {
-  const token = request.cookies.get("auth_token")?.value;
-  return await verifyDashboardAuthToken(token);
-}
-
 // Read settings directly from DB to avoid self-fetch deadlock in proxy
 async function loadSettings() {
   try {
@@ -185,11 +181,16 @@ async function loadSettings() {
   }
 }
 
+// The signed-in person (see lib/auth/principal.js), or null. With requireLogin off
+// everybody is an administrator, as before.
+async function getPrincipal(request) {
+  return resolvePrincipal(request, await loadSettings());
+}
+
+// Administrator-level session. Used where only an administrator may go on
+// (host-local routes, provider login helpers).
 async function isAuthenticated(request) {
-  if (await hasValidToken(request)) return true;
-  const settings = await loadSettings();
-  if (settings && settings.requireLogin === false) return true;
-  return false;
+  return isAdmin(await getPrincipal(request));
 }
 
 function isPublicApi(pathname) {
@@ -220,8 +221,10 @@ export async function proxy(request) {
 
   // Always protected - require valid JWT or local CLI token (machineId-based)
   if (ALWAYS_PROTECTED.some((p) => pathname.startsWith(p))) {
-    if (await hasValidCliToken(request) || await hasValidToken(request))
-      return NextResponse.next();
+    if (await hasValidCliToken(request)) return NextResponse.next();
+    const principal = await getPrincipal(request);
+    if (isAdmin(principal)) return NextResponse.next();
+    if (principal) return NextResponse.json({ error: "Administrator access required" }, { status: 403 });
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -233,9 +236,13 @@ export async function proxy(request) {
   // Deny-by-default for /api/* — public allow-list bypasses, everything else requires auth.
   if (pathname.startsWith("/api/")) {
     if (isPublicApi(pathname)) return NextResponse.next();
-    if (await hasValidCliToken(request) || await isAuthenticated(request))
-      return NextResponse.next();
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    if (await hasValidCliToken(request)) return NextResponse.next();
+    const principal = await getPrincipal(request);
+    if (!principal) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    // A person who signed in through SSO and is not an administrator reaches only the
+    // routes listed in lib/auth/apiAccess.js; everything else is administrator-only.
+    if (isAdmin(principal) || isUserApi(request.method, pathname)) return NextResponse.next();
+    return NextResponse.json({ error: "Administrator access required" }, { status: 403 });
   }
 
   // Protect all dashboard routes
@@ -266,17 +273,13 @@ export async function proxy(request) {
     // If login not required, allow through
     if (!requireLogin) return NextResponse.next();
 
-    // Verify JWT token
-    const token = request.cookies.get("auth_token")?.value;
-    if (token) {
-      if (await verifyDashboardAuthToken(token)) {
-        return NextResponse.next();
-      } else {
-        return NextResponse.redirect(new URL("/login", request.url));
-      }
+    const principal = await getPrincipal(request);
+    if (!principal) return NextResponse.redirect(new URL("/login", request.url));
+    // People who are not administrators get their own pages only.
+    if (!isAdmin(principal) && !isUserPage(pathname)) {
+      return NextResponse.redirect(new URL(USER_HOME, request.url));
     }
-
-    return NextResponse.redirect(new URL("/login", request.url));
+    return NextResponse.next();
   }
 
   // Redirect / to /dashboard if logged in, or /dashboard if it's the root
