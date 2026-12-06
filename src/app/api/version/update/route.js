@@ -1,7 +1,14 @@
 import { NextResponse } from "next/server";
 import { killAppProcesses, spawnUpdaterAndExit } from "@/lib/appUpdater";
+import { isSelfUpdateDisabled } from "@/lib/runtimeEnv";
 
 export async function POST() {
+  if (isSelfUpdateDisabled()) {
+    return NextResponse.json(
+      { success: false, message: "Self-update is disabled here (container or DISABLE_SELF_UPDATE). Deploy a new image instead." },
+      { status: 403 }
+    );
+  }
   if (process.env.NODE_ENV !== "production") {
     return NextResponse.json(
       { success: false, message: "Update is only available in production build (9router CLI)" },
