@@ -16,7 +16,7 @@ export async function POST(request) {
   const origin = getSamlBaseUrl(request, settings);
   const ip = getClientIp(request);
 
-  const lock = checkLock(ip);
+  const lock = await checkLock(ip);
   if (lock.locked) {
     return NextResponse.redirect(
       new URL(
@@ -37,12 +37,12 @@ export async function POST(request) {
     const SAMLResponse = formData.get("SAMLResponse");
 
     if (!SAMLResponse) {
-      recordFail(ip);
+      await recordFail(ip);
       return NextResponse.redirect(new URL("/login?error=saml_missing_response", origin));
     }
 
     if (!isSamlConfigured(settings)) {
-      recordFail(ip);
+      await recordFail(ip);
       return NextResponse.redirect(new URL("/login?error=saml_not_configured", origin));
     }
 
@@ -51,7 +51,7 @@ export async function POST(request) {
     const samlEmail = pickSamlEmail(profile, settings) || null;
     const samlName = pickSamlDisplayName(profile, settings) || "SAML user";
 
-    recordSuccess(ip);
+    await recordSuccess(ip);
 
     await setDashboardAuthCookie(cookieStore, request, {
       saml: true,
@@ -61,7 +61,7 @@ export async function POST(request) {
 
     return NextResponse.redirect(new URL("/dashboard", origin));
   } catch (error) {
-    recordFail(ip);
+    await recordFail(ip);
     return NextResponse.redirect(
       new URL(`/login?error=${encodeURIComponent(error.message || "saml_acs_failed")}`, origin)
     );

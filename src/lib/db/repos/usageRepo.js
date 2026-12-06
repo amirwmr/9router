@@ -2,6 +2,7 @@ import { EventEmitter } from "events";
 import { getAdapter } from "../driver.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
 import { getMeta, setMeta } from "../helpers/metaStore.js";
+import { publish, subscribe } from "../../cluster/events.js";
 
 function maskApiKey(key) {
   if (!key || typeof key !== "string") return null;
@@ -43,9 +44,14 @@ function scheduleStatsEvent(event, delayMs = 150) {
   statsEmitTimers[key] = setTimeout(() => {
     statsEmitTimers[key] = null;
     statsEmitter.emit(event);
+    // Dashboards connected to other instances refresh too (usage lives in the shared database).
+    if (event === "update") publish("usage");
   }, delayMs);
   statsEmitTimers[key]?.unref?.();
 }
+
+// Usage written by another instance: tell the dashboards connected here to reload.
+subscribe("usage", (_data, { local }) => { if (!local) statsEmitter.emit("update"); });
 
 function getLocalDateKey(timestamp) {
   const d = timestamp ? new Date(timestamp) : new Date();
