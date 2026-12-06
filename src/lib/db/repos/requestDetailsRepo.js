@@ -305,7 +305,8 @@ const SEARCH_COLUMNS = ["id", "provider", "model", "requestedModel", "endpoint",
 // The text search: every metadata column, case-insensitive, `%` and `_` taken literally.
 function searchCondition(q) {
   const like = `%${likeEscape(String(q).toLowerCase())}%`;
-  return { sql: `(${SEARCH_COLUMNS.map((c) => `LOWER(${c}) LIKE ? ESCAPE '!'`).join(" OR ")})`, params: SEARCH_COLUMNS.map(() => like) };
+  const tests = SEARCH_COLUMNS.map((c) => `LOWER(${c}) LIKE ? ESCAPE '!'`).join(" OR ");
+  return { sql: `(${tests})`, params: SEARCH_COLUMNS.map(() => like) };
 }
 
 // Who may see which rows: a scope that names nothing matches nothing, never everything.
