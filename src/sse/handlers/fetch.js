@@ -15,6 +15,7 @@ import { updateProviderCredentials, checkAndRefreshToken } from "../services/tok
 import { handleComboChat, getComboModelsFromData } from "open-sse/services/combo.js";
 import { getKeyAccessContext, enforceKeyAccessProvider } from "../services/keyAccess.js";
 import { assertPublicUrlResolved } from "@/shared/utils/ssrfGuard.js";
+import { withRequestContext } from "../services/requestContext.js";
 
 /**
  * Handle web fetch (URL extraction) request for the SSE/Next.js server.
@@ -22,7 +23,7 @@ import { assertPublicUrlResolved } from "@/shared/utils/ssrfGuard.js";
  *
  * @param {Request} request
  */
-export async function handleFetch(request) {
+async function handleFetchImpl(request) {
   let body;
   try {
     body = await request.json();
@@ -236,3 +237,5 @@ async function handleSingleProviderFetch(body, providerInput, request, apiKey, s
     return errorResponse(result.status || HTTP_STATUS.BAD_GATEWAY, result.error || "Fetch failed");
   }
 }
+
+export const handleFetch = withRequestContext(handleFetchImpl);
