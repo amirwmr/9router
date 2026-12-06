@@ -39,7 +39,7 @@ export async function resolvePrincipal(request, settings = null) {
     const principal = await principalFromToken(token, s || {});
     if (principal) return principal;
   }
-  if (s && s.requireLogin === false) return { kind: "open", role: "admin", user: null, userId: null };
+  if (s?.requireLogin === false) return { kind: "open", role: "admin", user: null, userId: null };
   return null;
 }
 
