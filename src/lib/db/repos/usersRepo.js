@@ -12,6 +12,7 @@ function rowToUser(row) {
     subject: row.subject,
     username: row.username || "",
     email: row.email || "",
+    emailVerified: row.emailVerified === 1 || row.emailVerified === true,
     name: row.name || "",
     role: row.role === "admin" ? "admin" : "user",
     roleLocked: row.roleLocked === 1 || row.roleLocked === true,
@@ -49,18 +50,19 @@ export async function countUsers() {
  * ones. One atomic upsert on (provider, subject), so two instances (or two tabs)
  * signing the same person in at once end with one row.
  */
-export async function upsertSsoUser({ provider, subject, username, email, name, groups }) {
+export async function upsertSsoUser({ provider, subject, username, email, emailVerified, name, groups }) {
   if (!provider || !subject) throw new Error("provider and subject are required");
   const db = await getAdapter();
   const now = new Date().toISOString();
   await db.run(
-    `INSERT INTO users(id, provider, subject, username, email, name, role, roleLocked, disabled, idpGroups, createdAt, lastLoginAt)
-     VALUES(?, ?, ?, ?, ?, ?, 'user', 0, 0, ?, ?, ?)
+    `INSERT INTO users(id, provider, subject, username, email, emailVerified, name, role, roleLocked, disabled, idpGroups, createdAt, lastLoginAt)
+     VALUES(?, ?, ?, ?, ?, ?, ?, 'user', 0, 0, ?, ?, ?)
      ON CONFLICT(provider, subject) DO UPDATE SET
-       username = excluded.username, email = excluded.email, name = excluded.name,
-       idpGroups = excluded.idpGroups, lastLoginAt = excluded.lastLoginAt`,
-    [uuidv4(), provider, String(subject), username || null, email || null, name || null,
-      stringifyJson(Array.isArray(groups) ? groups : []), now, now]
+       username = excluded.username, email = excluded.email, emailVerified = excluded.emailVerified, name = excluded.name,
+       idpGroups = COALESCE(excluded.idpGroups, users.idpGroups), lastLoginAt = excluded.lastLoginAt`,
+    [uuidv4(), provider, String(subject), username || null, email || null, emailVerified ? 1 : 0, name || null,
+      // null = the groups were not available this time: keep what is stored
+      Array.isArray(groups) ? stringifyJson(groups) : null, now, now]
   );
   return getUserBySubject(provider, String(subject));
 }
