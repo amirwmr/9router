@@ -2,7 +2,8 @@ import { v4 as uuidv4 } from "uuid";
 import { getAdapter } from "../driver.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
 import { createApiKey, updateApiKey } from "./apiKeysRepo.js";
-import { getTeamById } from "./teamsRepo.js";
+import { getTeamById, isMember } from "./teamsRepo.js";
+import { getUserById } from "./usersRepo.js";
 import { normalizeAllowList } from "@/shared/utils/keyAccess.js";
 
 export const KEY_REQUEST_STATUSES = ["pending", "approved", "rejected", "cancelled"];
@@ -28,6 +29,9 @@ function rowToRequest(row) {
 }
 
 const MAX_PENDING_PER_USER = 10;
+// Withdrawing frees a pending slot, so pending alone would let a person create and withdraw
+// forever (one chat notification each time): also cap what one person creates per hour.
+const MAX_CREATED_PER_HOUR = 20;
 
 export async function createKeyRequest({ userId, teamId = null, name, purpose = "", wanted = {} }) {
   const db = await getAdapter();
@@ -37,6 +41,8 @@ export async function createKeyRequest({ userId, teamId = null, name, purpose = 
     await db.lock("keyRequests");
     const n = await db.get(`SELECT COUNT(*) AS n FROM keyRequests WHERE userId = ? AND status = 'pending'`, [userId]);
     if (Number(n?.n || 0) >= MAX_PENDING_PER_USER) throw new Error(`You already have ${MAX_PENDING_PER_USER} requests waiting. Wait for a decision first.`);
+    const recent = await db.get(`SELECT COUNT(*) AS n FROM keyRequests WHERE userId = ? AND createdAt >= ?`, [userId, new Date(Date.now() - 3600_000).toISOString()]);
+    if (Number(recent?.n || 0) >= MAX_CREATED_PER_HOUR) throw new Error("Too many key requests in the last hour. Try again later.");
     await db.run(
       `INSERT INTO keyRequests(id, userId, teamId, name, purpose, wanted, status, createdAt) VALUES(?, ?, ?, ?, ?, ?, 'pending', ?)`,
       [id, userId, teamId || null, name, purpose || null, stringifyJson(wanted), new Date().toISOString()]
@@ -101,6 +107,14 @@ export async function approveKeyRequest(id, grant, { decidedBy, machineId, reaso
       expiresAt: grant && Object.hasOwn(grant, "expiresAt") ? grant.expiresAt : req.wanted.expiresAt || null,
     };
     if (final.teamId && !(await getTeamById(final.teamId))) throw new Error("Team not found");
+    const requester = await getUserById(req.userId);
+    if (!requester) throw new Error("The requester no longer exists");
+    if (requester.disabled) throw new Error("The requester is disabled");
+    // The team the person asked for (not one an administrator picked on purpose): they must
+    // still be in it, or the key would hand them a team's accounts they have lost.
+    if (final.teamId && final.teamId === req.teamId && !(await isMember(final.teamId, req.userId))) {
+      throw new Error("The requester is no longer a member of the requested team. Reject the request or choose another team.");
+    }
     const key = await createApiKey(final.name, machineId, { ownerUserId: req.userId, teamId: final.teamId });
     const patch = { limits: { ...final.limits, expiresAt: final.expiresAt || null } };
     if (final.models.length) patch.access = { restricted: true, allow: final.models };
