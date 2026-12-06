@@ -15,6 +15,7 @@ import { updateProviderCredentials, checkAndRefreshToken } from "../services/tok
 
 const NO_AUTH_VIDEO_PROVIDERS = new Set(["veoaifree-web"]);
 import * as log from "../utils/logger.js";
+import { withRequestContext } from "../services/requestContext.js";
 
 // Video generation is xAI-only today; requests without a provider prefix
 // (bare model id, or multipart bodies we deliberately don't parse) land here.
@@ -109,7 +110,7 @@ function withConnectionHeader(response, connectionId) {
 /**
  * POST /v1/videos/{generations|edits|extensions} — async job creation proxy.
  */
-export async function handleVideoCreate(request, action) {
+async function handleVideoCreateImpl(request, action) {
   const authError = await requireValidApiKey(request);
   if (authError) return authError;
 
@@ -222,7 +223,7 @@ export async function handleVideoCreate(request, action) {
  * Jobs are account-bound upstream, so no cross-account rotation here: the
  * caller pins the creating account via `x-connection-id` (returned on create).
  */
-export async function handleVideoGet(request, requestId) {
+async function handleVideoGetImpl(request, requestId) {
   const authError = await requireValidApiKey(request);
   if (authError) return authError;
 
@@ -264,3 +265,7 @@ export async function handleVideoGet(request, requestId) {
   );
   return result.response;
 }
+
+export const handleVideoCreate = withRequestContext(handleVideoCreateImpl);
+
+export const handleVideoGet = withRequestContext(handleVideoGetImpl);

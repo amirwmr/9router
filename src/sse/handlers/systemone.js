@@ -15,6 +15,7 @@ import { HTTP_STATUS } from "open-sse/config/runtimeConfig.js";
 import * as log from "../utils/logger.js";
 import { checkAndRefreshToken } from "../services/tokenRefresh.js";
 import { saveRequestUsage } from "@/lib/usageDb.js";
+import { withRequestContext } from "../services/requestContext.js";
 
 /**
  * Handle System One (Jev) decision requests for the Next.js server.
@@ -22,7 +23,7 @@ import { saveRequestUsage } from "@/lib/usageDb.js";
  *
  * @param {Request} request
  */
-export async function handleSystemone(request) {
+async function handleSystemoneImpl(request) {
   let body;
   try {
     body = await request.json();
@@ -173,3 +174,5 @@ export async function handleSystemone(request) {
     return result.response;
   }
 }
+
+export const handleSystemone = withRequestContext(handleSystemoneImpl);
