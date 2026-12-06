@@ -1,3 +1,4 @@
+import { withRequestContext } from "@/sse/services/requestContext.js";
 import { handleChat } from "@/sse/handlers/chat.js";
 import {
   clearAccountError,
@@ -107,7 +108,7 @@ export async function POST(request, { params }) {
       body: JSON.stringify(convertedBody),
     });
 
-    const response = await handleChat(newRequest);
+    const response = await withRequestContext(handleChat)(newRequest);
 
     if (stream) {
       // Transform OpenAI SSE => Gemini SSE on the fly.
