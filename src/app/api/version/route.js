@@ -1,5 +1,6 @@
 import https from "https";
 import pkg from "../../../../package.json" with { type: "json" };
+import { isSelfUpdateDisabled } from "@/lib/runtimeEnv";
 
 const NPM_PACKAGE_NAME = "9router";
 const VERSION_CACHE_TTL_MS = 3600000; // cache npm latest lookup for 1h
@@ -53,9 +54,14 @@ async function getLatestVersionCached() {
 }
 
 export async function GET() {
-  const latestVersion = await getLatestVersionCached();
   const currentVersion = pkg.version;
+  // Where the app cannot update itself, do not advertise an update the Update button
+  // would refuse (and skip the npm registry lookup).
+  if (isSelfUpdateDisabled()) {
+    return Response.json({ currentVersion, latestVersion: null, hasUpdate: false, selfUpdate: false });
+  }
+  const latestVersion = await getLatestVersionCached();
   const hasUpdate = latestVersion ? compareVersions(latestVersion, currentVersion) > 0 : false;
 
-  return Response.json({ currentVersion, latestVersion, hasUpdate });
+  return Response.json({ currentVersion, latestVersion, hasUpdate, selfUpdate: true });
 }
