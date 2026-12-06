@@ -17,9 +17,8 @@ const ENDPOINTS = [
 ];
 
 export function normalizeEndpoint(path) {
-  if (typeof path !== "string") return "other";
-  const hit = ENDPOINTS.find(([re]) => re.test(path));
-  return hit ? hit[1] : "other";
+  const text = typeof path === "string" ? path : "";
+  return ENDPOINTS.find(([re]) => re.test(text))?.[1] ?? "other";
 }
 
 // "name[1m]" -> "name": a trailing bracketed context marker, found by scanning back from the end.
