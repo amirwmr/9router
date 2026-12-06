@@ -88,6 +88,12 @@ const scrub = (value) => (rawFiles() ? value : redactDeep(value));
 const scrubText = (text) => (rawFiles() || typeof text !== "string" ? text : redactString(text));
 const scrubUrl = (url) => (rawFiles() ? url : redactUrl(url));
 
+// Headers of a provider response (a Headers object or a plain object) as a plain object.
+function headersAsObject(headers) {
+  if (!headers) return {};
+  return typeof headers.entries === "function" ? Object.fromEntries(headers.entries()) : headers;
+}
+
 // No-op logger when logging is disabled
 function createNoOpLogger() {
   return {
@@ -168,7 +174,7 @@ export async function createRequestLogger(sourceFormat, targetFormat, model) {
         timestamp: new Date().toISOString(),
         status,
         statusText,
-        headers: headers ? maskSensitiveHeaders(typeof headers.entries === "function" ? Object.fromEntries(headers.entries()) : headers) : {},
+        headers: maskSensitiveHeaders(headersAsObject(headers)),
         body: scrub(body)
       });
     },

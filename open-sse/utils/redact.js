@@ -88,9 +88,9 @@ export function redactUrl(url) {
   try {
     const u = new URL(url);
     if (u.username || u.password) { u.username = ""; u.password = ""; }
-    for (const name of [...u.searchParams.keys()]) {
-      u.searchParams.set(name, SENSITIVE_QUERY.test(name) ? REDACTED : redactString(u.searchParams.get(name)));
-    }
+    const params = new URLSearchParams();
+    for (const [name, v] of u.searchParams) params.append(name, SENSITIVE_QUERY.test(name) ? REDACTED : redactString(v));
+    u.search = params.toString();
     return u.toString();
   } catch {
     return redactString(url);
@@ -105,7 +105,8 @@ export function redactHeaders(headers) {
   else entries = Object.entries(headers);
   const out = {};
   for (const [name, value] of entries) {
-    out[name] = isSensitiveHeader(name) ? REDACTED : redactString(Array.isArray(value) ? value.join(", ") : String(value));
+    const text = Array.isArray(value) ? value.join(", ") : String(value);
+    out[name] = isSensitiveHeader(name) ? REDACTED : redactString(text);
   }
   return out;
 }
@@ -114,8 +115,30 @@ export function redactHeaders(headers) {
  * Deep copy with credential-named keys replaced and credential-looking strings
  * scrubbed. Cycles and absurd depth are cut. Never throws.
  */
+// Is `x`, stored under the key `k`, a credential that is replaced as a whole?
+function isCredentialValue(k, x) {
+  if (!isSensitiveKey(k) || x === null || x === undefined || x === "") return false;
+  return typeof x !== "object" || WHOLE_VALUE_KEYS.has(normaliseKey(k));
+}
+
 export function redactDeep(value, { scanStrings = true } = {}) {
   const seen = new WeakSet();
+
+  // One member of an object: headers, URLs and credentials are special, the rest is walked.
+  const member = (k, x, depth) => {
+    const lower = k.toLowerCase();
+    if (lower === "headers" && x && typeof x === "object") return redactHeaders(x);
+    if (lower === "url" && typeof x === "string") return redactUrl(x);
+    return isCredentialValue(k, x) ? REDACTED : walk(x, depth + 1);
+  };
+
+  const walkObject = (v, depth) => {
+    if (Array.isArray(v)) return v.map((x) => walk(x, depth + 1));
+    if (v instanceof Date) return v.toISOString();
+    if (typeof v.toJSON === "function") return walk(v.toJSON(), depth + 1);
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, member(k, x, depth)]));
+  };
+
   const walk = (v, depth) => {
     if (typeof v === "string") return scanStrings ? redactString(v) : v;
     if (v === null || typeof v !== "object") return v;
@@ -123,17 +146,7 @@ export function redactDeep(value, { scanStrings = true } = {}) {
     if (seen.has(v)) return "[CIRCULAR]";
     seen.add(v);
     try {
-      if (Array.isArray(v)) return v.map((x) => walk(x, depth + 1));
-      if (typeof v.toJSON === "function" && !(v instanceof Date)) return walk(v.toJSON(), depth + 1);
-      if (v instanceof Date) return v.toISOString();
-      const out = {};
-      for (const [k, x] of Object.entries(v)) {
-        if (k.toLowerCase() === "headers" && x && typeof x === "object") out[k] = redactHeaders(x);
-        else if (k.toLowerCase() === "url" && typeof x === "string") out[k] = redactUrl(x);
-        else if (isSensitiveKey(k) && x !== null && x !== undefined && x !== "" && (typeof x !== "object" || WHOLE_VALUE_KEYS.has(normaliseKey(k)))) out[k] = REDACTED;
-        else out[k] = walk(x, depth + 1);
-      }
-      return out;
+      return walkObject(v, depth);
     } finally {
       seen.delete(v);
     }

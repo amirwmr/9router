@@ -3,18 +3,13 @@
 import { getAdapter } from "../db/driver.js";
 import { registerLeaderJob, unregisterLeaderJob } from "../cluster/leader.js";
 import { deleteBodies } from "./bodyStore.js";
+import { runPool, yieldToEventLoop } from "./pool.js";
+import { untilDone } from "../db/helpers/serial.js";
 import { getBodyStoreKind, getRetentionBatchSize, getRetentionDays, getRetentionIntervalMs, getS3Config } from "./config.js";
 
 const JOB = "request-log-retention";
 const INITIAL_DELAY_MS = 60_000;
 const MAX_BATCHES_PER_RUN = 200;
-
-async function pool(items, limit, fn) {
-  let i = 0;
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (i < items.length) { const item = items[i++]; await fn(item); }
-  }));
-}
 
 /**
  * Delete logs older than `days` (default from the environment). Objects go first;
@@ -30,39 +25,48 @@ async function pool(items, limit, fn) {
  */
 export async function purgeExpiredLogs({ days = getRetentionDays(), now = Date.now(), batchSize = getRetentionBatchSize(), maxBatches = MAX_BATCHES_PER_RUN, removeBody = deleteBodies, storeReachable = getBodyStoreKind() === "s3" && !!getS3Config().bucket } = {}) {
   const result = { rows: 0, objects: 0, failed: 0, orphaned: 0, batches: 0 };
-  let firstError = null;
+  const failures = { skipped: new Set(), firstError: null };
   if (!days || days <= 0) return result;
   const cutoff = new Date(now - days * 86_400_000).toISOString();
   const db = await getAdapter();
-  const skipped = new Set();
 
-  while (result.batches < maxBatches) {
-    const candidates = await db.all(
-      `SELECT id, bodyKey FROM requestDetails WHERE timestamp < ? ORDER BY timestamp ASC LIMIT ?`,
-      [cutoff, batchSize + skipped.size]
-    );
-    const rows = candidates.filter((r) => !skipped.has(r.id)).slice(0, batchSize);
-    if (!rows.length) break;
-    result.batches++;
-
+  // Rows whose objects are gone (or unreachable by design), so the rows may go too.
+  const objectsGone = (rows) => {
     const deletable = [];
-    await pool(rows, 8, async (r) => {
+    return runPool(rows, 8, async (r) => {
       if (!r.bodyKey) { deletable.push(r.id); return; }
       if (!storeReachable) { result.orphaned++; deletable.push(r.id); return; }
       try { await removeBody(r.bodyKey); result.objects++; deletable.push(r.id); } catch (e) {
         result.failed++;
-        skipped.add(r.id);
-        firstError ??= e;
+        failures.skipped.add(r.id);
+        failures.firstError ??= e;
       }
-    });
+    }).then(() => deletable);
+  };
+
+  // One batch; true when there is nothing more to do now.
+  const purgeBatch = async () => {
+    if (result.batches >= maxBatches) return true;
+    const candidates = await db.all(
+      `SELECT id, bodyKey FROM requestDetails WHERE timestamp < ? ORDER BY timestamp ASC LIMIT ?`,
+      [cutoff, batchSize + failures.skipped.size]
+    );
+    const rows = candidates.filter((r) => !failures.skipped.has(r.id)).slice(0, batchSize);
+    if (!rows.length) return true;
+    result.batches++;
+
+    const deletable = await objectsGone(rows);
     if (deletable.length) {
       await db.run(`DELETE FROM requestDetails WHERE id IN (${deletable.map(() => "?").join(",")})`, deletable);
       result.rows += deletable.length;
     }
-    if (rows.length < batchSize) break;
-    await new Promise((r) => setImmediate(r));
-  }
-  if (result.failed) console.error(`[requestLog] retention: ${result.failed} object deletes failed, their rows are kept (first error: ${firstError?.message || firstError}). Check that the S3 key may DeleteObject.`);
+    if (rows.length < batchSize) return true;
+    await yieldToEventLoop();
+    return false;
+  };
+
+  await untilDone(purgeBatch);
+  if (result.failed) console.error(`[requestLog] retention: ${result.failed} object deletes failed, their rows are kept (first error: ${failures.firstError?.message || failures.firstError}). Check that the S3 key may DeleteObject.`);
   if (result.orphaned) console.warn(`[requestLog] retention: removed ${result.orphaned} log rows whose body objects could not be reached (object store not configured); delete those objects by hand.`);
   return result;
 }

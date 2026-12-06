@@ -318,10 +318,10 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       modelInfo: { provider, model },
       credentials: refreshedCredentials,
       log,
-      clientRawRequest,
+      // the caller's address travels with the raw request description (read by the request log)
+      clientRawRequest: { ...clientRawRequest, clientIp: request ? getClientIp(request) : null },
       connectionId: credentials.connectionId,
       userAgent,
-      clientIp: request ? getClientIp(request) : null,
       apiKey,
       ccFilterNaming: !!chatSettings.ccFilterNaming,
       rtkEnabled: !!chatSettings.rtkEnabled,
