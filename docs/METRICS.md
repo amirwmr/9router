@@ -7,7 +7,7 @@ Prometheus text format at `GET /api/metrics`. It is **off by default**.
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `METRICS_ENABLED` | unset | `true` turns on collection and the endpoint. Otherwise `/api/metrics` is `404`, every hook is a no-op, and `prom-client` is never loaded. When enabled it is loaded by the first request (or scrape): that very first request is not counted. |
+| `METRICS_ENABLED` | unset | `true` turns on collection and the endpoint. Otherwise `/api/metrics` is `404`, every hook is a no-op, and `prom-client` is never loaded. When enabled it is loaded when the server starts (`instrumentation.js`); a process that skipped that (a custom embedding) loads it on the first request or scrape, and that first request is not counted. |
 | `METRICS_TOKEN` | unset | When set, `/api/metrics` requires `Authorization: Bearer <token>` from any client. When unset, only loopback clients may scrape (so a published container port is never open by accident). |
 | `METRICS_KEY_LABELS` | unset | `true` adds a `key` label (the API key's **name**, `none` for unauthenticated, `unknown` for a key not in the database) to `ninerouter_requests_total` and `ninerouter_tokens_total`. The key secret never appears. Off by default to keep cardinality and exposure down. |
 

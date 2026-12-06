@@ -10,5 +10,12 @@ export async function register() {
 
     const { startModelCatalogSync } = await import("@/lib/modelCatalog/sync.js");
     startModelCatalogSync();
+
+    // prom-client is loaded here at start (and never when metrics are off), so the first
+    // request is counted too.
+    if (String(process.env.METRICS_ENABLED || "").toLowerCase() === "true") {
+      const { loadMetricsClient } = await import("@/lib/metrics/registry.js");
+      await loadMetricsClient().catch((e) => console.warn("[metrics] cannot load prom-client:", e.message));
+    }
   }
 }
