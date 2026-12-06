@@ -10,5 +10,12 @@ export async function register() {
 
     const { startModelCatalogSync } = await import("@/lib/modelCatalog/sync.js");
     startModelCatalogSync();
+
+    // Several instances on one PostgreSQL: listen for cache-invalidation events and
+    // join the leader election (both do nothing with SQLite).
+    const { startClusterEvents } = await import("@/lib/cluster/events.js");
+    const { startLeaderElection } = await import("@/lib/cluster/leader.js");
+    startClusterEvents();
+    startLeaderElection();
   }
 }
