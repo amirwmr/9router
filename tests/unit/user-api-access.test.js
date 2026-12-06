@@ -112,7 +112,7 @@ describe("non-administrators on /api", () => {
     expect(reachable.sort()).toEqual([
       ...METHODS.filter((m) => m !== "PATCH" && m !== "DELETE" && m !== "PUT").map((m) => `${m} /api/keys`),
       "DELETE /api/keys/x", "GET /api/keys/x", "PUT /api/keys/x", "POST /api/keys/x/rotate",
-      ...METHODS.map((m) => `${m} /api/me`),
+      ...METHODS.flatMap((m) => [`${m} /api/me`, `${m} /api/me/key-requests`, `${m} /api/me/key-requests/x`, `${m} /api/me/key-requests/x/claim`]),
     ].sort());
   });
 
