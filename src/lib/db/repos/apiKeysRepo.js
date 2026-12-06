@@ -96,7 +96,15 @@ export async function writeLimits(db, table, id, limits, withExpiry) {
   for (const [k, col] of Object.entries(LIMIT_COLUMNS)) {
     if (Object.hasOwn(limits, k)) { sets.push(`${col} = ?`); params.push(limits[k]); }
   }
-  if (withExpiry && Object.hasOwn(limits, "expiresAt")) { sets.push("expiresAt = ?", "expiryNotifiedAt = NULL"); params.push(limits.expiresAt); }
+  if (withExpiry && Object.hasOwn(limits, "expiresAt")) {
+    // The "expires soon" notice is re-armed only when the date really changes: the limits form
+    // sends the whole set on every save.
+    const current = (await db.get(`SELECT expiresAt FROM ${table} WHERE id = ?`, [id]))?.expiresAt || null;
+    const same = (current ? new Date(current).getTime() : null) === (limits.expiresAt ? new Date(limits.expiresAt).getTime() : null);
+    sets.push("expiresAt = ?");
+    if (!same) sets.push("expiryNotifiedAt = NULL");
+    params.push(limits.expiresAt);
+  }
   if (sets.length) await db.run(`UPDATE ${table} SET ${sets.join(", ")} WHERE id = ?`, [...params, id]);
 }
 

@@ -194,6 +194,32 @@ describe.each(backends)("key requests on $name", ({ name }) => {
     expect(history.requests.map((x) => x.name)).toEqual(["bob key"]);
   });
 
+  it("approval refuses a requester who left the requested team, and withdrawing does not dodge the hourly cap", async () => {
+    const carol = await repo.upsertSsoUser({ provider: "oidc", subject: "sub-carol", username: "carol", email: "carol@x.io", name: "CAROL", groups: [] });
+    sessions["t-carol"] = { userId: carol.id, oidc: true };
+    await db.addMember(team.id, carol.id);
+    const r = (await (await ask("t-carol", { ...base, name: "carol key" })).json()).request;
+    await db.removeMember(team.id, carol.id);
+    const refused = await approveRoute.POST(req("t-boss", { method: "POST", body: {} }), p({ id: r.id }));
+    expect(refused.status).toBe(400);
+    expect((await refused.json()).error).toMatch(/no longer a member/);
+    expect((await db.getApiKeys({ ownerUserId: carol.id })).filter((k) => k.name === "carol key")).toHaveLength(0);
+    // an administrator who picks another team on purpose decides that
+    const other = await db.createTeam({ name: "Other" });
+    expect((await approveRoute.POST(req("t-boss", { method: "POST", body: { teamId: other.id } }), p({ id: r.id }))).status).toBe(200);
+
+    // create-and-withdraw frees the pending slot each time but not the hourly cap
+    await db.addMember(team.id, carol.id);
+    let blocked = 0;
+    for (let i = 0; i < 25; i++) {
+      const res = await ask("t-carol", { ...base, name: `flap ${i}` });
+      if (res.status === 429) { blocked++; continue; }
+      const id = (await res.json()).request.id;
+      await withdrawRoute.DELETE(req("t-carol", { method: "DELETE" }), p({ id }));
+    }
+    expect(blocked).toBeGreaterThan(0);
+  });
+
   it("keys that expire within a week are announced once, and again after the date is changed", async () => {
     const { announceExpiringKeys } = await import("@/lib/notify/index.js");
     const soon = await db.createApiKey("expiring", "0123456789abcdef", { ownerUserId: alice.id, teamId: team.id });
@@ -206,6 +232,10 @@ describe.each(backends)("key requests on $name", ({ name }) => {
     expect(events.filter((e) => e.type === "key.expiring")).toHaveLength(1);
     expect(events.find((e) => e.type === "key.expiring")).toMatchObject({ keyName: "expiring", ownerUserId: alice.id, teamId: team.id });
     expect(await announceExpiringKeys()).toBe(0);                          // once
+    // The limits form sends the whole set on every save: an unchanged date must not re-arm the notice.
+    const sameDate = (await db.getApiKeyById(soon.id)).limits.expiresAt;
+    await db.updateApiKey(soon.id, { limits: { dailyTokens: 5000, expiresAt: sameDate } });
+    expect(await announceExpiringKeys()).toBe(0);
     await db.updateApiKey(soon.id, { limits: { expiresAt: inDays(5) } });  // new date: announce again
     expect(await announceExpiringKeys()).toBe(1);
     // parallel sweeps (two instances) still announce a key once
@@ -235,14 +265,46 @@ describe.each(backends)("key requests on $name", ({ name }) => {
       await vi.waitFor(() => expect(got.length).toBe(2), { timeout: 5000 });
       expect(got.every((g) => g.method === "POST" && /json/.test(g.type))).toBe(true);
       const texts = got.map((g) => g.body.text).sort();
-      expect(texts.some((t) => /New key request from ALICE \(team Platform\): "laptop"/.test(t) && /Wants:.*1,000 tokens\/day/.test(t))).toBe(true);
-      expect(texts.some((t) => /Key laptop is at 80% of its daily token limit \(800 of 1,000 tokens\)/.test(t))).toBe(true);
+      expect(texts.some((t) => /New key request from `ALICE` \(team `Platform`\): `laptop`/.test(t) && /Wants:.*1,000 tokens\/day/.test(t))).toBe(true);
+      expect(texts.some((t) => /Key `laptop` is at 80% of its `daily token limit` \(800 of 1,000 tokens\)/.test(t))).toBe(true);
       expect((await notifyTest.POST()).status).toBe(200);
       await vi.waitFor(() => expect(got.length).toBe(3));
     } finally {
       await settingsRoute.PATCH(req("t-boss", { method: "PATCH", body: { notifyWebhookUrl: "" } }));
       await new Promise((r) => server.close(r));
     }
+  });
+});
+
+describe("webhook text from people", () => {
+  it("cannot notify channels, make links or fake lines", async () => {
+    const { formatEvent, safeText } = await import("../../src/lib/notify/webhook.js");
+    const text = formatEvent({
+      type: "keyRequest.created",
+      userName: "@all hello",
+      name: "[click](http://evil.example) <!channel> <@U123> @here @channel",
+      purpose: "line one\n:rotating_light: **fake alert** posted by the gateway\r\n> quote",
+      teamName: "`team`",
+      models: ["a|b"],
+      limits: {},
+    });
+    expect(text).not.toMatch(/@(all|here|channel)(?!\u200b)/);
+    expect(text).not.toContain("<!channel>");
+    expect(text).not.toContain("<@U123>");
+    expect(text.split("\n").filter((l) => l.startsWith(":rotating_light:") || l.startsWith(">"))).toEqual([]);
+    expect(text.split("\n").length).toBe(3); // headline, Purpose, Wants
+    // every typed value is inside a code span, so the link syntax does not render
+    expect(text).toMatch(/: `\[click\]\(http:\/\/evil\.example\) \u2039!channel\u203a/);
+    expect(safeText("a".repeat(500), 50).length).toBeLessThanOrEqual(52);
+    expect(safeText("")).toBe("");
+  });
+
+  it("does not follow a redirect to another host", async () => {
+    const { postWebhook } = await import("../../src/lib/notify/webhook.js");
+    const f = vi.fn(async () => ({ ok: false, status: 302 }));
+    const r = await postWebhook("http://x", "t", { fetchImpl: f, retries: 0 });
+    expect(r.ok).toBe(false);
+    expect(f.mock.calls[0][1].redirect).toBe("manual");
   });
 });
 
@@ -260,7 +322,8 @@ describe("webhook delivery", () => {
     expect(await postWebhook("http://x", "t", { fetchImpl: down, retries: 1 })).toEqual({ ok: false, error: "ECONNREFUSED" });
     expect(isValidWebhookUrl("https://chat.example.com/hooks/x")).toBe(true);
     expect(isValidWebhookUrl("javascript:alert(1)")).toBe(false);
-    expect(formatEvent({ type: "keyRequest.rejected", name: "k", userName: "A", decidedBy: "B", reason: "no" })).toBe(':no_entry: Key request "k" from A rejected by B: no');
+    expect(formatEvent({ type: "keyRequest.rejected", name: "k", userName: "A", decidedBy: "B", reason: "no" })).toBe(':no_entry: Key request `k` from `A` rejected by `B`: `no`');
+    expect(formatEvent({ type: "key.expiring", keyName: "k", expiresAt: "2026-12-13T00:00:00Z" })).toContain("`k`");
     expect(formatEvent({ type: "key.expiring", keyName: "k", expiresAt: "2026-12-13T00:00:00Z" }, { baseUrl: "https://gw.example.com/" })).toContain("https://gw.example.com/dashboard/endpoint");
   });
 });
