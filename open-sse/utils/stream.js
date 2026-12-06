@@ -8,6 +8,7 @@ import { parseSSELine, hasValuableContent, fixInvalidId, formatSSE, ensureStream
 import { restoreToolNames } from "./opencodeFingerprint.js";
 import { getOpenAIResponsesEventName, isOpenAIResponsesTerminalEvent, formatIncompleteOpenAIResponsesStreamFailure } from "./responsesStreamHelpers.js";
 import { dbg, isDebugEnabled } from "./debugLog.js";
+import { createStreamAssembler } from "./streamAssembler.js";
 
 import { SSE_DONE, SSE_HEADERS, SSE_HEADERS_NO_BUFFER } from "./sseConstants.js";
 
@@ -86,6 +87,8 @@ export function createSSEStream(options = {}) {
   let totalContentLength = 0;
   let accumulatedContent = "";
   let accumulatedThinking = "";
+  // Final text, thinking and tool calls for the request log (all stream formats).
+  const assembler = createStreamAssembler();
   let ttftAt = null;
   let sseLineCount = 0;
   let sseEmittedCount = 0;
@@ -127,9 +130,12 @@ export function createSSEStream(options = {}) {
     }
 
     if (onStreamComplete) {
+      const assembled = assembler.result();
       onStreamComplete({
-        content: accumulatedContent,
-        thinking: accumulatedThinking
+        content: accumulatedContent || assembled.content,
+        thinking: accumulatedThinking || assembled.thinking,
+        toolCalls: assembled.toolCalls,
+        finishReason: assembled.finishReason
       }, finalUsage, ttftAt);
     }
   };
@@ -259,6 +265,7 @@ export function createSSEStream(options = {}) {
                 continue;
               }
 
+              assembler.feed(parsed, currentOpenAIResponsesEvent);
               const delta = parsed.choices?.[0]?.delta;
               const content = delta?.content;
               const reasoning = delta?.reasoning_content;
@@ -363,6 +370,8 @@ export function createSSEStream(options = {}) {
           if (keepsOpenAIResponsesFormat) openAIResponsesDoneSent = true;
           continue;
         }
+
+        assembler.feed(parsed, openAIResponsesEventName);
 
         // Claude format - content
         if (parsed.delta?.text) {
