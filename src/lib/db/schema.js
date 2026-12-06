@@ -3,7 +3,7 @@
 // pre-change safety backup in migrate.js: when the stored version is lower,
 // one lightweight DB backup is taken before applying schema changes. Forgetting
 // to bump only skips that backup — it does NOT break the additive auto-sync.
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 export const PRAGMA_SQL = `
 PRAGMA journal_mode = WAL;
@@ -148,8 +148,30 @@ export const TABLES = {
       connectionId: "TEXT",
       status: "TEXT",
       data: "TEXT NOT NULL",
+      // Request log metadata (additive; rows written before read as NULL and fall back
+      // to `data`). Bodies live in `data` (bodyStore = 'db') or in an object store.
+      apiKeyId: "TEXT",
+      apiKeyName: "TEXT",
+      ownerUserId: "TEXT",
+      requestedModel: "TEXT",
+      endpoint: "TEXT",
+      httpStatus: "INTEGER",
+      inputTokens: "INTEGER",
+      outputTokens: "INTEGER",
+      cachedTokens: "INTEGER",
+      cacheCreationTokens: "INTEGER",
+      reasoningTokens: "INTEGER",
+      latencyMs: "INTEGER",
+      ttftMs: "INTEGER",
+      clientIp: "TEXT",
+      userAgent: "TEXT",
+      bodyStore: "TEXT",
+      bodyKey: "TEXT",
+      bodyBytes: "INTEGER",
     },
     indexes: [
+      "CREATE INDEX IF NOT EXISTS idx_rd_key_ts ON requestDetails(apiKeyId, timestamp DESC)",
+      "CREATE INDEX IF NOT EXISTS idx_rd_owner_ts ON requestDetails(ownerUserId, timestamp DESC)",
       "CREATE INDEX IF NOT EXISTS idx_rd_ts ON requestDetails(timestamp DESC)",
       "CREATE INDEX IF NOT EXISTS idx_rd_provider ON requestDetails(provider)",
       "CREATE INDEX IF NOT EXISTS idx_rd_model ON requestDetails(model)",
