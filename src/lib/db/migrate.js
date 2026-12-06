@@ -207,9 +207,20 @@ async function importLegacyDetails(adapter, data) {
 }
 
 // ─── Main entry ──────────────────────────────────────────────────────────
+// With several instances starting together on one PostgreSQL, the schema work
+// below (CREATE TABLE, ALTER TABLE, version stamping, one-time JSON import) must
+// run in one place at a time. The first instance does the work; the others wait,
+// then find the schema current and fall through.
 export async function runMigrationOnce(adapter) {
   if (_migratedAdapters.has(adapter)) return;
   _migratedAdapters.add(adapter);
+  if (typeof adapter.withAdvisoryLock === "function") {
+    return adapter.withAdvisoryLock("schema-migration", () => migrate(adapter), { timeoutMs: 120_000 });
+  }
+  return migrate(adapter);
+}
+
+async function migrate(adapter) {
 
   // Capture freshness BEFORE migrations stamp _meta (otherwise we'd misclassify
   // a brand-new DB as non-fresh once schemaVersion is written).
