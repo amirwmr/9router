@@ -1329,6 +1329,7 @@ docker pull decolua/9router:latest   # update to latest
 | `JWT_SECRET`                                         | Auto-generated (`~/.9router/jwt-secret`) | JWT signing secret for dashboard auth cookie (override to share across instances)   |
 | `INITIAL_PASSWORD`                                   | `123456`                                 | First login password when no saved hash exists                                      |
 | `DATA_DIR`                                           | `~/.9router`                             | Main app data location (SQLite at `$DATA_DIR/db/data.sqlite`)                       |
+| `DATABASE_URL`                                       | empty (SQLite)                           | `postgres://` URL to store everything in PostgreSQL instead — see [Use PostgreSQL](#use-postgresql) |
 | `PORT`                                               | framework default                        | Service port (`20128` in examples)                                                  |
 | `HOSTNAME`                                           | framework default                        | Bind host (Docker defaults to `0.0.0.0`)                                            |
 | `NODE_ENV`                                           | runtime default                          | Set `production` for deploy                                                         |
@@ -1357,6 +1358,34 @@ Notes:
 - Auto backups: `${DATA_DIR}/db/backups/`
 - Optional request/translator logs: `<repo>/logs/...` when `ENABLE_REQUEST_LOGS=true`
 - Both `${DATA_DIR}` and `~/.9router` resolve to the same location in a Docker container — the symlink `/root/.9router -> /app/data` is created at build time.
+
+### Use PostgreSQL
+
+SQLite stays the default and needs no setup. To keep the state in PostgreSQL (shared database, managed backups, several replicas on one database) set `DATABASE_URL`:
+
+```bash
+DATABASE_URL=postgres://user:password@db.example.com:5432/9router \
+  PORT=20128 npm run start
+```
+
+- PostgreSQL 12 or newer. The tables are created on first start; nothing else to install.
+- If `DATABASE_URL` is set and the database cannot be reached, 9router stops with an error. It never falls back to a local SQLite file, so the data cannot split in two.
+- TLS: use `?sslmode=require` in the URL (or `PGSSLMODE`); `PGSSLROOTCERT=/path/ca.pem` adds a private CA bundle.
+- Pool and limits: `DATABASE_POOL_MAX` (10), `DATABASE_STATEMENT_TIMEOUT_MS` (30000), `DATABASE_CONNECT_TIMEOUT_MS` (10000).
+- File backups under `db/backups/` are SQLite-only; with PostgreSQL, back the database up with `pg_dump`, PITR or snapshots.
+- `DATA_DIR` is still used for non-database files (certificates, runtime tools).
+
+**Move an existing install.** Stop 9router, then copy the SQLite file into an empty database:
+
+```bash
+node scripts/migrate-sqlite-to-postgres.mjs \
+  --from ~/.9router/db/data.sqlite \
+  --to postgres://user:password@db.example.com:5432/9router
+```
+
+The script creates the schema, refuses a database that already holds data, copies every table in one transaction and compares row counts per table before committing (any difference rolls everything back). `--dry-run` only reports what it would copy. The SQLite file is opened read-only and left in place.
+
+Contributors: see [docs/DATABASE.md](docs/DATABASE.md) for the storage layer and how to write SQL that runs on both backends.
 
 </details>
 

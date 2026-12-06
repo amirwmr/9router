@@ -1,3 +1,8 @@
+# Unreleased
+
+## Features
+- **Database**: optional PostgreSQL storage. Set `DATABASE_URL=postgres://...` and 9router keeps providers, keys, combos, settings and usage in PostgreSQL; SQLite remains the zero-config default. The storage adapter interface is now async, `scripts/migrate-sqlite-to-postgres.mjs` copies an existing SQLite file into an empty database with per-table row-count verification, and file backups are skipped on PostgreSQL (use the database's own backups).
+
 # v0.5.128 (2026-12-05)
 
 ## Features

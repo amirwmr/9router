@@ -50,6 +50,22 @@ $DATA_DIR/
 Host path: `$HOME/.9router/db/data.sqlite`
 Container path: `/app/data/db/data.sqlite`
 
+## Use PostgreSQL
+
+By default the container stores everything in SQLite under `/app/data`. To use PostgreSQL instead, pass `DATABASE_URL` (the `/app/data` mount is then only needed for certificates and runtime files):
+
+```bash
+docker run -d \
+  -p 20128:20128 \
+  -v "$HOME/.9router:/app/data" \
+  -e DATA_DIR=/app/data \
+  -e DATABASE_URL=postgres://user:password@db:5432/9router?sslmode=require \
+  --name 9router \
+  decolua/9router:latest
+```
+
+The tables are created on first start. If the database is unreachable the container exits instead of starting on an empty SQLite file. To move an existing SQLite install, see [Use PostgreSQL](README.md#use-postgresql) in the README (`scripts/migrate-sqlite-to-postgres.mjs`).
+
 ## Optional env vars
 
 ```bash
