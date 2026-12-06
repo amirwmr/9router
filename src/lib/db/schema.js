@@ -3,7 +3,7 @@
 // pre-change safety backup in migrate.js: when the stored version is lower,
 // one lightweight DB backup is taken before applying schema changes. Forgetting
 // to bump only skips that backup — it does NOT break the additive auto-sync.
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 
 export const PRAGMA_SQL = `
 PRAGMA journal_mode = WAL;
@@ -98,6 +98,15 @@ export const TABLES = {
       // Team the key belongs to (teams.id). A key with a team can use only that team's
       // provider connections (and the ones marked shared). NULL = no team.
       teamId: "TEXT",
+      // Limits; NULL = unlimited. Tokens = input + output + cache creation (cache reads
+      // are counted and shown, and charged only when the setting says so).
+      limitDaily: "INTEGER",
+      limitMonthly: "INTEGER",
+      limitTotal: "INTEGER",
+      limitRpm: "INTEGER",
+      limitConcurrent: "INTEGER",
+      // ISO time after which the key is refused (the key stays listed).
+      expiresAt: "TEXT",
     },
     indexes: [
       "CREATE INDEX IF NOT EXISTS idx_ak_key ON apiKeys(key)",
@@ -115,7 +124,40 @@ export const TABLES = {
       // Optional identity-provider group whose members are kept in the team at sign-in.
       idpGroup: "TEXT",
       createdAt: "TEXT NOT NULL",
+      // Limits; NULL = unlimited. Tokens = input + output + cache creation (cache reads
+      // are counted and shown, and charged only when the setting says so).
+      limitDaily: "INTEGER",
+      limitMonthly: "INTEGER",
+      limitTotal: "INTEGER",
+      limitRpm: "INTEGER",
+      limitConcurrent: "INTEGER",
     },
+  },
+  // Usage counters, one row per (scope, id, period). scope: "key" | "team".
+  // period: "d:YYYY-MM-DD" and "m:YYYY-MM" (UTC), "t" (total), "r:YYYY-MM-DDTHH:MM"
+  // (requests admitted in that minute). Updated with atomic upserts, so every
+  // instance sees the same numbers.
+  quotaCounters: {
+    columns: {
+      scope: "TEXT NOT NULL",
+      scopeId: "TEXT NOT NULL",
+      period: "TEXT NOT NULL",
+      tokens: "INTEGER NOT NULL DEFAULT 0",
+      cacheRead: "INTEGER NOT NULL DEFAULT 0",
+      requests: "INTEGER NOT NULL DEFAULT 0",
+    },
+    primaryKey: "PRIMARY KEY (scope, scopeId, period)",
+  },
+  // Open streams (max concurrent). A lease expires on its own if the instance that
+  // took it dies before releasing it.
+  quotaLeases: {
+    columns: {
+      id: "TEXT PRIMARY KEY",
+      scope: "TEXT NOT NULL",
+      scopeId: "TEXT NOT NULL",
+      expiresAt: "TEXT NOT NULL",
+    },
+    indexes: ["CREATE INDEX IF NOT EXISTS idx_ql_scope ON quotaLeases(scope, scopeId)"],
   },
   teamMembers: {
     columns: {
