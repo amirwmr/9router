@@ -4,6 +4,7 @@ import {
   refreshTokenByProvider,
 } from "./tokenRefresh.js";
 import { PROVIDER_OAUTH } from "../providers/index.js";
+import { getRefreshCoordinator } from "./refreshCoordinatorHook.js";
 
 // Single source: codex.oauth.maxRefreshAgeMs (8 days) — proactive refresh window
 export const CODEX_MAX_REFRESH_AGE_MS = PROVIDER_OAUTH["codex"]?.maxRefreshAgeMs;
@@ -136,8 +137,12 @@ export async function withCredentialRefreshLock(provider, credentials, refreshFn
   const existing = refreshLocks.get(key);
   if (existing) return existing;
 
+  const coordinator = getRefreshCoordinator();
+  const run = coordinator
+    ? () => coordinator(provider, credentials, key, refreshFn)
+    : refreshFn;
   const pending = Promise.resolve()
-    .then(refreshFn)
+    .then(run)
     .finally(() => {
       refreshLocks.delete(key);
     });
