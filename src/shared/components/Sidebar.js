@@ -9,6 +9,7 @@ import { APP_CONFIG, UPDATER_CONFIG } from "@/shared/constants/config";
 import { MEDIA_PROVIDER_KINDS } from "@/shared/constants/providers";
 import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
 import useSettingsStore from "@/store/settingsStore";
+import { useSession } from "@/shared/hooks/useSession";
 import Button from "./Button";
 import { ConfirmModal } from "./Modal";
 
@@ -27,6 +28,16 @@ const navItems = [
   { href: "/dashboard/token-saver", label: "Token Saver", icon: "savings" },
   // { href: "/dashboard/pxpipe", label: "PXPIPE", icon: "image" },
   { href: "/dashboard/cli-tools", label: "CLI Tools", icon: "terminal" },
+];
+
+// Administrator-only pages of the multi-user setup.
+const adminItems = [
+  { href: "/dashboard/users", label: "Users", icon: "group" },
+];
+
+// What a person who signed in through SSO and is not an administrator sees.
+const userNavItems = [
+  { href: "/dashboard/my", label: "My keys & usage", icon: "key" },
 ];
 
 const debugItems = [
@@ -49,6 +60,8 @@ export default function Sidebar({ onClose }) {
   const [shutdownCountdown, setShutdownCountdown] = useState(0);
   const [enableTranslator, setEnableTranslator] = useState(false);
   const { copied, copy } = useCopyToClipboard(2000);
+  const { isUser } = useSession();
+  const items = isUser ? userNavItems : [...navItems, ...adminItems];
 
   const INSTALL_CMD = UPDATER_CONFIG.installCmdLatest;
 
@@ -131,7 +144,7 @@ export default function Sidebar({ onClose }) {
               <span className="text-xs text-text-muted">v{APP_CONFIG.version}</span>
             </div>
           </Link>
-          {updateInfo && (
+          {updateInfo && !isUser && (
             <div className="flex flex-col gap-1.5 rounded p-1 -m-1">
               <span className="text-xs font-semibold text-green-600 dark:text-amber-500">
                 ↑ New version available: v{updateInfo.latestVersion}
@@ -159,7 +172,7 @@ export default function Sidebar({ onClose }) {
 
         {/* Navigation */}
         <nav className="flex-1 px-4 py-2 space-y-0.5 overflow-y-auto custom-scrollbar">
-          {navItems.map((item) => (
+          {items.map((item) => (
             <Link
               key={item.href}
               href={item.href}
@@ -183,7 +196,8 @@ export default function Sidebar({ onClose }) {
             </Link>
           ))}
 
-          {/* System section */}
+          {/* System section (administrators only) */}
+          {!isUser && (
           <div className="pt-3 mt-2 space-y-0.5">
             <p className="px-4 text-xs font-semibold text-text-muted/60 uppercase tracking-wider mb-2">
               System
@@ -351,6 +365,7 @@ export default function Sidebar({ onClose }) {
               <span className="text-[13px] font-medium">Settings</span>
             </Link>
           </div>
+          )}
         </nav>
 
       </aside>
