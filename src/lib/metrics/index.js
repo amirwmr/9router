@@ -1,6 +1,6 @@
 // Prometheus instrumentation hooks for the request path. Everything here is a
 // no-op unless METRICS_ENABLED=true and never throws into the request path.
-import { getMetrics, isMetricsEnabled, MAX_MODEL_LABELS } from "./registry.js";
+import { getMetrics, isMetricsEnabled, isMetricsReady, loadMetricsClient, MAX_MODEL_LABELS } from "./registry.js";
 
 const KEY_CACHE_TTL_MS = 60_000;
 const keyCache = new Map(); // raw key -> { label, at }
@@ -27,11 +27,18 @@ export function normalizeModel(model) {
   return s || "unknown";
 }
 
-function boundedModel(m, model) {
+// Model label of a finished request. Names are client-controlled, so a name becomes a label
+// value only after a request for it succeeded (a made-up model fails upstream and is "other"),
+// and each provider admits at most MAX_MODEL_LABELS of them: junk cannot grow the series, and
+// cannot push a real model out, because failures never take a slot.
+function boundedModel(m, provider, model, succeeded) {
   const name = normalizeModel(model);
-  if (m.knownModels.has(name)) return name;
-  if (m.knownModels.size >= MAX_MODEL_LABELS) return "other";
-  m.knownModels.add(name);
+  let set = m.knownModels.get(provider);
+  if (set?.has(name)) return name;
+  if (!succeeded) return "other";
+  if (!set) { set = new Set(); m.knownModels.set(provider, set); }
+  if (set.size >= MAX_MODEL_LABELS) return "other";
+  set.add(name);
   return name;
 }
 
@@ -75,6 +82,14 @@ async function resolveKeyLabels(apiKey) {
 }
 
 // The request log reports what it did (written, dropped, failed) to observers; count it.
+// The metric set, or null when metrics are off or prom-client is still being loaded (the
+// first events after a start that skipped instrumentation.js are not counted).
+function readyMetrics() {
+  if (!isMetricsEnabled()) return null;
+  if (!isMetricsReady()) { loadMetricsClient().catch(() => {}); return null; }
+  try { return getMetrics(); } catch { return null; }
+}
+
 // Registered per module instance (route bundles do not share modules), on first use.
 let logObserverStarted = false;
 const LOG_RESULTS = { written: "written", dropped: "dropped", failed: "failed", bodyFailed: "body_failed" };
@@ -85,7 +100,7 @@ function ensureLogObserver() {
     mod.registerRequestLogObserver((event, n = 1) => {
       const result = LOG_RESULTS[event];
       if (!result) return;
-      try { getMetrics().requestLogs.inc({ result }, n); } catch { /* ignore */ }
+      try { readyMetrics()?.requestLogs.inc({ result }, n); } catch { /* ignore */ }
     });
   }).catch(() => { logObserverStarted = false; });
 }
@@ -99,6 +114,8 @@ const NOOP = Object.freeze({
  */
 export function startRequest({ endpoint, provider, model, apiKey = null } = {}) {
   if (!isMetricsEnabled()) return NOOP;
+  // prom-client is imported on first use; requests before it is loaded are not counted.
+  if (!isMetricsReady()) { loadMetricsClient().catch(() => {}); return NOOP; }
   let m;
   try { m = getMetrics(); } catch { return NOOP; }
   ensureLogObserver();
@@ -106,8 +123,9 @@ export function startRequest({ endpoint, provider, model, apiKey = null } = {}) 
   const labels = {
     endpoint: normalizeEndpoint(endpoint),
     provider: String(provider || "unknown"),
-    model: boundedModel(m, model),
+    model: "other", // settled in finish(), once the outcome is known
   };
+  const rawModel = model;
   let done = false;
   let streamOpened = false;
   let isStream = false;
@@ -148,6 +166,7 @@ export function startRequest({ endpoint, provider, model, apiKey = null } = {}) 
       if (done) return;
       done = true;
       run(() => {
+        labels.model = boundedModel(m, labels.provider, rawModel, Number(status) < 400);
         const seconds = (durationMs ?? Date.now() - startedAt) / 1000;
         const cls = statusClass(status);
         const emit = (who) => {
@@ -191,7 +210,7 @@ function recordTokens(m, labels, usage, who) {
 }
 
 export function recordFallback(type) {
-  if (!isMetricsEnabled()) return;
+  if (!isMetricsEnabled() || !isMetricsReady()) return;
   try { getMetrics().fallbacks.inc({ type: type === "combo" ? "combo" : "account" }); } catch { /* ignore */ }
 }
 
@@ -204,21 +223,21 @@ const QUOTA_LIMITS = new Set(["dailyTokens", "monthlyTokens", "totalTokens", "rp
  * the request path (normalised like the request counter).
  */
 export function recordRejection(reason, endpoint) {
-  if (!isMetricsEnabled() || !REJECTION_REASONS.has(reason)) return;
-  try { getMetrics().rejected.inc({ endpoint: normalizeEndpoint(endpoint), reason }); } catch { /* ignore */ }
+  if (!REJECTION_REASONS.has(reason)) return;
+  try { readyMetrics()?.rejected.inc({ endpoint: normalizeEndpoint(endpoint), reason }); } catch { /* ignore */ }
 }
 
 /** A limit refusal: which limit and whose (key or team). Also counts as a `quota` rejection. */
 export function recordQuotaRejection({ limit, scope, endpoint } = {}) {
-  if (!isMetricsEnabled()) return;
   try {
-    const m = getMetrics();
-    if (QUOTA_LIMITS.has(limit)) m.quotaRejections.inc({ limit, scope: scope === "team" ? "team" : "key" });
+    const m = readyMetrics();
+    if (m && QUOTA_LIMITS.has(limit)) m.quotaRejections.inc({ limit, scope: scope === "team" ? "team" : "key" });
   } catch { /* ignore */ }
   recordRejection("quota", endpoint);
 }
 
 export async function renderMetrics() {
+  await loadMetricsClient();
   const m = getMetrics();
   return { body: await m.registry.metrics(), contentType: m.registry.contentType };
 }

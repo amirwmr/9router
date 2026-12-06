@@ -7,6 +7,7 @@ import { resolveKeyIdentity } from "./apiKeysRepo.js";
 import { getSettings } from "./settingsRepo.js";
 import { getTeamById } from "./teamsRepo.js";
 import { recordQuotaUsage } from "../../quota/enforce.js";
+import { hasTokenLimit } from "../../quota/limits.js";
 
 function maskApiKey(key) {
   if (!key || typeof key !== "string") return null;
@@ -258,18 +259,25 @@ export async function saveRequestUsage(entry) {
     entry.cost = await calculateCost(entry.provider, entry.model, entry.tokens);
 
     const tokens = entry.tokens || {};
-    const promptTokens = tokens.prompt_tokens || tokens.input_tokens || 0;
-    const completionTokens = tokens.completion_tokens || tokens.output_tokens || 0;
+    // Integer columns: PostgreSQL rejects 10.5 where SQLite stored it.
+    const promptTokens = Math.trunc(Number(tokens.prompt_tokens || tokens.input_tokens) || 0);
+    const completionTokens = Math.trunc(Number(tokens.completion_tokens || tokens.output_tokens) || 0);
 
     let inserted = false;
     // Attribute the request to the key's owner (one indexed read; unknown keys stay unattributed).
     const who = entry.apiKey ? await resolveKeyIdentity(entry.apiKey) : null;
 
+    const dateKey = getLocalDateKey(entry.timestamp);
+
     // All 3 writes (history insert, daily upsert, lifetime counter) in ONE transaction.
-    // The daily row is read, merged in JS and written back, so concurrent writers
-    // (SQLite: serialised by the adapter; PostgreSQL: by this advisory lock) must not interleave.
+    // This runs once per request, so nothing here may serialise the whole cluster:
+    //  - the duplicate check is guarded by a lock named after the entry itself (only an
+    //    identical concurrent save waits), and
+    //  - the daily row, which is read, merged in JS and written back, by a lock per day,
+    //    taken after the insert.
+    // (SQLite: serialised by the adapter; PostgreSQL: by these advisory locks.)
     await db.transaction(async () => {
-      await db.lock("usage");
+      await db.lock(`usage:entry:${entry.timestamp}|${entry.provider || ""}|${entry.model || ""}|${entry.connectionId || ""}|${entry.apiKey || ""}|${promptTokens}|${completionTokens}`);
       const existing = await db.get(
         `SELECT id, endpoint FROM usageHistory
          WHERE timestamp = ?
@@ -304,7 +312,7 @@ export async function saveRequestUsage(entry) {
         ]
       );
 
-      const dateKey = getLocalDateKey(entry.timestamp);
+      await db.lock(`usage:day:${dateKey}`);
       const row = await db.get(`SELECT data FROM usageDaily WHERE dateKey = ?`, [dateKey]);
       const day = row ? parseJson(row.data, {}) : {
         requests: 0, promptTokens: 0, completionTokens: 0, cost: 0,
@@ -313,7 +321,7 @@ export async function saveRequestUsage(entry) {
       aggregateEntryToDay(day, entry);
       await db.run(`INSERT INTO usageDaily(dateKey, data) VALUES(?, ?) ON CONFLICT(dateKey) DO UPDATE SET data = excluded.data`, [dateKey, stringifyJson(day)]);
 
-      // Atomic counter increment in same transaction
+      // Atomic counter increment in same transaction, last: its row lock is held to COMMIT
       await db.run(
         `INSERT INTO _meta(key, value) VALUES('totalRequestsLifetime', '1') ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(_meta.value AS INTEGER) + 1 AS TEXT)`
       );
@@ -322,13 +330,16 @@ export async function saveRequestUsage(entry) {
 
     if (inserted && who?.keyId) {
       // Count it against the key's and the team's budgets. Never lets a failure here lose the usage row.
+      // A key without a token budget (and no team) costs no query at all here.
       try {
         const team = who.teamId ? await getTeamById(who.teamId) : null;
-        await recordQuotaUsage(who, entry.tokens, {
-          settings: await getSettings(),
-          key: { name: who.keyName, limits: who.limits },
-          team,
-        });
+        if (hasTokenLimit(who.limits) || hasTokenLimit(team?.limits)) {
+          await recordQuotaUsage(who, entry.tokens, {
+            settings: await getSettings(),
+            key: { name: who.keyName, limits: who.limits },
+            team,
+          });
+        }
       } catch (e) {
         console.warn("[Quota] could not record usage:", e.message);
       }

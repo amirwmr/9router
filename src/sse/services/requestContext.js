@@ -36,7 +36,10 @@ export function connectionVisibleToTeam(connection, teamId) {
 
 export async function buildRequestContext(request) {
   const apiKey = extractClientApiKey(request);
-  const key = apiKey ? await getApiKeyByKey(apiKey) : null;
+  const found = apiKey ? await getApiKeyByKey(apiKey) : null;
+  // A switched-off key (also one whose person left the team) must not pick a team's
+  // accounts, e.g. when it is presented from the local machine, which skips key validation.
+  const key = found && found.isActive !== false ? found : null;
   let endpoint = null;
   try { endpoint = new URL(request.url).pathname; } catch { /* no URL: unlabelled */ }
   return {

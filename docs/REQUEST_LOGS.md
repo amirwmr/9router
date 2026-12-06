@@ -29,7 +29,7 @@ Done before anything is stored (`open-sse/utils/redact.js`):
 - body fields named like credentials (`api_key`, `access_token`, `refresh_token`, `client_secret`, `password`, `credentials`, ...), at any depth. A tool schema that merely has a property called `password` is kept;
 - credential-looking values inside free text: `Bearer ...`, `sk-...` keys, Google `AIza...`, GitHub, Slack and AWS key ids, JWTs. Set `REQUEST_LOG_REDACT_VALUES=false` to keep prompts verbatim apart from the first two rules.
 
-The raw key used for the request is never stored: only its id and name. The debug files written under `./logs` when `ENABLE_REQUEST_LOGS=true` are redacted the same way (`REQUEST_LOG_FILES_RAW=true` restores the old raw headers, for debugging a provider on a developer machine).
+The raw key used for the request is never stored: only its id and name. The debug files written under `./logs` when `ENABLE_REQUEST_LOGS=true` are redacted the same way: header values, bodies, URLs (credential query parameters such as Gemini's `?key=` are replaced), provider response headers (`set-cookie`), error text and streamed chunks. Streamed chunks are scanned one at a time, so a key split across two chunks of the stream can survive in `5_res_provider.txt`; keep those files off shared disks. `REQUEST_LOG_FILES_RAW=true` writes everything raw, for debugging a provider on a developer machine only. Strings longer than 2 MB are scanned in pieces, all of them.
 
 ## Settings
 
@@ -46,6 +46,7 @@ The raw key used for the request is never stored: only its id and name. The debu
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | | credentials |
 | `REQUEST_LOG_MAX_BODY_KB` | `4096` | a body larger than this is replaced by a marker that keeps its head (s3 mode). In `db` mode the Observability "max JSON size" setting (5 KB by default) still applies, so raise it if you want full bodies in the database |
 | `REQUEST_LOG_QUEUE_MAX` | `1000` | records waiting to be written; more are dropped and counted |
+| `REQUEST_LOG_QUEUE_MAX_MB` | `64` | approximate size of the records waiting (their bodies, before redaction and truncation); a record that does not fit is dropped and counted, so a slow database or bucket with image payloads cannot hold gigabytes. A single record larger than this is never logged |
 | `REQUEST_LOG_RETENTION_DAYS` | `0` (keep forever) | delete logs and their objects older than this |
 | `REQUEST_LOG_RETENTION_BATCH` | `500` | rows per deletion batch |
 | `REQUEST_LOG_RETENTION_INTERVAL_MS` | one day | |
@@ -62,7 +63,7 @@ If the body store cannot be written the metadata row is still stored with `bodyE
 
 ## Retention
 
-With `REQUEST_LOG_RETENTION_DAYS` set, a leader-only job (one instance in a cluster, see `docs/MULTI_INSTANCE.md`) runs a minute after start and then daily. It deletes in batches: the objects first, then the rows. A row whose object could not be deleted is kept for the next run, so no object is orphaned. An S3 lifecycle rule on the bucket as a second safety net is harmless.
+With `REQUEST_LOG_RETENTION_DAYS` set, a leader-only job (one instance in a cluster, see `docs/MULTI_INSTANCE.md`) runs a minute after start and then daily. It deletes in batches: the objects first, then the rows. A row whose object could not be deleted (for example the key may not `DeleteObject`) is kept for the next run, and one summary line per run says so. When the object store is not configured at all any more (back to `db`, bucket setting removed), the rows are deleted anyway so the retention period is honoured, and their objects are reported as orphaned in the log: delete them from the bucket by hand. An S3 lifecycle rule on the bucket as a second safety net is harmless.
 
 ## API and dashboard
 
@@ -79,7 +80,7 @@ All under the dashboard login.
 
 * **Administrators** (the password login, an administrator by role, the local CLI token) see every log and can filter by `teamId`.
 * **A signed-in user** sees the logs of the keys they own (`ownerUserId` = their id): the list is restricted, the drop-down values come from their own logs, a detail they do not own answers 404, prompts and answers of their own logs are visible to them. **Being in the same team gives no access to another member's logs**; only the key's owner and administrators see what went through it. The queue/store counters (`/stats`) stay administrator-only.
-* With "require login" switched off the viewer is anonymous: metadata is listed as before but prompts and answers are replaced by `{redacted:true}`.
+* With "require login" switched off the viewer is anonymous: model, token counts, latency and status are listed as before, but prompts, answers, headers, client address, user agent, owner and key name are not returned. Rows written before this feature (they keep everything in one JSON column) are listed the same way for every viewer: their bodies are replaced by `{redacted:true}`; only the detail route, after its access check, returns a body.
 * No usable session (signed out, disabled person) matches no log.
 
 The three read routes (`/api/usage/request-details`, `/filters`, `/<id>`) are on the non-administrator allow-list of the dashboard guard (`src/lib/auth/apiAccess.js`); every other `/api/usage/*` route stays administrator-only. Each log records the key's owner and the key's team (`teamId`) at the time of the request.
@@ -91,3 +92,8 @@ The three read routes (`/api/usage/request-details`, `/filters`, `/<id>`) are on
 ## S3 client
 
 Request logs need three calls (PUT, GET, DELETE of one object), so `src/lib/requestLog/s3Client.js` signs them with AWS Signature V4 on `node:https` instead of adding the AWS SDK. It is checked against the AWS documentation's example signature and against a fake server that verifies every signature itself (`tests/helpers/fakeS3.js`). It retries 5xx, 429 and network errors twice. It works with AWS S3, MinIO, Ceph RGW and Garage; not with credentials that need a provider chain (instance profiles, web identity): pass them as environment variables.
+
+## Behaviour changes to know before enabling
+
+* **Observability is on by default** (unchanged setting), so after upgrading every existing installation starts storing client IP, user agent and the redacted request headers with each log row. Switch it off with `ENABLE_REQUEST_LOGS=false` / the Observability setting if that is not wanted.
+* **With "require login" on, every signed-in dashboard session may open a log's full prompts and answers** (before this feature the list endpoint stripped them for everybody). Until a user feature narrows `resolveLogViewer`, treat dashboard access as access to all conversations.

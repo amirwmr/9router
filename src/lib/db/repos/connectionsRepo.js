@@ -132,6 +132,15 @@ async function reorderInTx(db, providerId) {
   }
 }
 
+// Locks one connection (advisory lock by id) and re-reads it. FOR UPDATE additionally
+// makes a concurrent renumbering (reorderInTx updates priority without the per-id lock)
+// finish before this read, so a whole-row write-back never restores a stale priority.
+async function readConnectionLocked(db, id) {
+  await db.lock(`providerConnections:${id}`);
+  const suffix = db.dialect === "postgres" ? " FOR UPDATE" : "";
+  return db.get(`SELECT * FROM providerConnections WHERE id = ?${suffix}`, [id]);
+}
+
 export async function createProviderConnection(data) {
   const db = await getAdapter();
   const now = new Date().toISOString();
@@ -210,8 +219,10 @@ export async function createProviderConnection(data) {
         err.existingName = existing.name;
         throw err;
       }
-      const normalized = resetHealthStateOnActivation(existing, data);
-      const merged = { ...existing, ...normalized, updatedAt: now };
+      const fresh = await readConnectionLocked(db, existing.id);
+      const base = fresh ? rowToConn(fresh) : existing;
+      const normalized = resetHealthStateOnActivation(base, data);
+      const merged = { ...base, ...normalized, updatedAt: now };
       await upsert(db, merged);
       result = merged;
       return;
@@ -265,8 +276,11 @@ export async function updateProviderConnection(id, data) {
   const db = await getAdapter();
   let result;
   await db.transaction(async () => {
-    await db.lock("providerConnections");
-    const row = await db.get(`SELECT * FROM providerConnections WHERE id = ?`, [id]);
+    // Token refresh and usage marks go through here on the request path: lock only this
+    // connection. A priority change renumbers the whole provider, so it also takes the
+    // pool-wide lock, always first (same order as delete/reorder: no deadlock).
+    if (data.priority !== undefined) await db.lock("providerConnections");
+    const row = await readConnectionLocked(db, id);
     if (!row) { result = null; return; }
     const existing = rowToConn(row);
     const normalized = resetHealthStateOnActivation(existing, data);
@@ -283,6 +297,7 @@ export async function deleteProviderConnection(id) {
   let ok = false;
   await db.transaction(async () => {
     await db.lock("providerConnections");
+    await db.lock(`providerConnections:${id}`);
     const row = await db.get(`SELECT provider FROM providerConnections WHERE id = ?`, [id]);
     if (!row) return;
     await db.run(`DELETE FROM providerConnections WHERE id = ?`, [id]);
@@ -317,10 +332,14 @@ export async function cleanupProviderConnections() {
     "consecutiveUseCount",
   ];
   let cleaned = 0;
-  await db.transaction(async () => {
-    await db.lock("providerConnections");
-    const rows = await db.all(`SELECT * FROM providerConnections`);
-    for (const row of rows) {
+  // One transaction per row, under that connection's own lock: the cleanup rewrites the
+  // whole row, so it must not overwrite a token refresh that landed in between, and it
+  // must not hold one lock per connection for the duration of a large pool.
+  const ids = (await db.all(`SELECT id FROM providerConnections`)).map((r) => r.id);
+  for (const id of ids) {
+    await db.transaction(async () => {
+      const row = await readConnectionLocked(db, id);
+      if (!row) return;
       const conn = rowToConn(row);
       let dirty = false;
       for (const f of fieldsToCheck) {
@@ -334,7 +353,7 @@ export async function cleanupProviderConnections() {
         dirty = true;
       }
       if (dirty) await upsert(db, conn);
-    }
-  });
+    });
+  }
   return cleaned;
 }

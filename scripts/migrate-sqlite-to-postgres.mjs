@@ -139,20 +139,31 @@ async function main() {
       for (const p of plan) {
         if (p.skipped || p.count === 0 || p.columns.length === 0) { results.push({ ...p, copied: 0 }); continue; }
         const cols = p.columns;
-        const rows = source.all(`SELECT ${cols.join(", ")} FROM ${p.table}`);
-        const wanted = p.table === "_meta" ? metaFilter(rows) : rows;
-        // ON CONFLICT DO NOTHING covers _meta rows already stamped by the schema step.
-        const batch = Math.max(1, Math.min(500, Math.floor(60000 / cols.length)));
-        for (let i = 0; i < wanted.length; i += batch) {
-          const slice = wanted.slice(i, i + batch);
-          const params = [];
-          const values = slice.map((row) => {
-            const ph = cols.map((c) => { params.push(stripNullBytes(row[c] ?? null)); return "?"; });
-            return `(${ph.join(", ")})`;
-          });
-          await target.run(`INSERT INTO ${p.table}(${cols.join(", ")}) VALUES ${values.join(", ")} ON CONFLICT DO NOTHING`, params);
+        // Read the source in pages so a large usageHistory / requestDetails table is
+        // never held in memory whole.
+        const PAGE = 5000;
+        let copied = 0;
+        try {
+          for (let offset = 0; offset < p.count; offset += PAGE) {
+            const rows = source.all(`SELECT ${cols.join(", ")} FROM ${p.table} ORDER BY rowid LIMIT ${PAGE} OFFSET ${offset}`);
+            const wanted = p.table === "_meta" ? metaFilter(rows) : rows;
+            // ON CONFLICT DO NOTHING covers _meta rows already stamped by the schema step.
+            const batch = Math.max(1, Math.min(500, Math.floor(60000 / cols.length)));
+            for (let i = 0; i < wanted.length; i += batch) {
+              const slice = wanted.slice(i, i + batch);
+              const params = [];
+              const values = slice.map((row) => {
+                const ph = cols.map((c) => { params.push(stripNullBytes(row[c] ?? null)); return "?"; });
+                return `(${ph.join(", ")})`;
+              });
+              await target.run(`INSERT INTO ${p.table}(${cols.join(", ")}) VALUES ${values.join(", ")} ON CONFLICT DO NOTHING`, params);
+            }
+            copied += wanted.length;
+          }
+        } catch (e) {
+          throw new Error(`copying table ${p.table} failed: ${e.message}`);
         }
-        results.push({ ...p, copied: wanted.length });
+        results.push({ ...p, copied });
       }
 
       // Identity column: continue numbering after the highest copied id.

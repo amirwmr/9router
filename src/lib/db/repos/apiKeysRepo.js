@@ -15,6 +15,7 @@ function rowToKey(row) {
     createdAt: row.createdAt,
     access: keyAccessFromColumns(row.accessRestricted, row.accessAllow),
     ownerUserId: row.ownerUserId || null,
+    disabledByAdmin: row.disabledByAdmin === 1 || row.disabledByAdmin === true,
     teamId: row.teamId || null,
     limits: limitsFromRow(row, { withExpiry: true }),
   };
@@ -79,8 +80,8 @@ export async function updateApiKey(id, data) {
     const merged = { ...rowToKey(row), ...data };
     const cols = keyAccessToColumns(merged.access);
     await db.run(
-      `UPDATE apiKeys SET key = ?, name = ?, machineId = ?, isActive = ?, accessRestricted = ?, accessAllow = ?, ownerUserId = ?, teamId = ? WHERE id = ?`,
-      [merged.key, merged.name, merged.machineId, merged.isActive ? 1 : 0, cols.accessRestricted, cols.accessAllow, merged.ownerUserId || null, merged.teamId || null, id]
+      `UPDATE apiKeys SET key = ?, name = ?, machineId = ?, isActive = ?, accessRestricted = ?, accessAllow = ?, ownerUserId = ?, teamId = ?, disabledByAdmin = ? WHERE id = ?`,
+      [merged.key, merged.name, merged.machineId, merged.isActive ? 1 : 0, cols.accessRestricted, cols.accessAllow, merged.ownerUserId || null, merged.teamId || null, merged.disabledByAdmin ? 1 : 0, id]
     );
     if (data.limits) await writeLimits(db, "apiKeys", id, data.limits, true);
     result = rowToKey(await db.get(`SELECT * FROM apiKeys WHERE id = ?`, [id]));
@@ -95,7 +96,15 @@ export async function writeLimits(db, table, id, limits, withExpiry) {
   for (const [k, col] of Object.entries(LIMIT_COLUMNS)) {
     if (Object.hasOwn(limits, k)) { sets.push(`${col} = ?`); params.push(limits[k]); }
   }
-  if (withExpiry && Object.hasOwn(limits, "expiresAt")) { sets.push("expiresAt = ?", "expiryNotifiedAt = NULL"); params.push(limits.expiresAt); }
+  if (withExpiry && Object.hasOwn(limits, "expiresAt")) {
+    // The "expires soon" notice is re-armed only when the date really changes: the limits form
+    // sends the whole set on every save.
+    const current = (await db.get(`SELECT expiresAt FROM ${table} WHERE id = ?`, [id]))?.expiresAt || null;
+    const same = (current ? new Date(current).getTime() : null) === (limits.expiresAt ? new Date(limits.expiresAt).getTime() : null);
+    sets.push("expiresAt = ?");
+    if (!same) sets.push("expiryNotifiedAt = NULL");
+    params.push(limits.expiresAt);
+  }
   if (sets.length) await db.run(`UPDATE ${table} SET ${sets.join(", ")} WHERE id = ?`, [...params, id]);
 }
 

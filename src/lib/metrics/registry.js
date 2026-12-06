@@ -3,11 +3,28 @@
 // Next.js bundles every route handler separately, so module-level state is NOT
 // shared between /api/v1/* (which records) and /api/metrics (which exposes).
 // The registry therefore lives on globalThis, one per Node process.
-import client from "prom-client";
-
+// prom-client is loaded on first use, and only when METRICS_ENABLED=true: an installation
+// with metrics off never loads it (nor its default collectors). The loaded module lives on
+// globalThis next to the registry, for the same reason (separate route bundles).
 const GLOBAL_KEY = Symbol.for("9router.metrics.registry");
+const CLIENT_KEY = Symbol.for("9router.metrics.client");
 
-export const MAX_MODEL_LABELS = 500;
+// Distinct model label values per provider. A provider's list fills with models that
+// really answered (see boundedModel in index.js); everything else is "other".
+export const MAX_MODEL_LABELS = 100;
+
+/** Load prom-client (once). Resolves to true when metrics can be recorded. */
+export async function loadMetricsClient() {
+  if (!globalThis[CLIENT_KEY]) {
+    const mod = await import("prom-client");
+    globalThis[CLIENT_KEY] = mod.default ?? mod;
+  }
+  return true;
+}
+
+export function isMetricsReady() {
+  return Boolean(globalThis[CLIENT_KEY]);
+}
 const LATENCY_BUCKETS = [0.1, 0.25, 0.5, 1, 2.5, 5, 10, 20, 40, 60, 120, 300];
 const TTFB_BUCKETS = [0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30];
 
@@ -20,6 +37,8 @@ export function isKeyLabelsEnabled(env = process.env) {
 }
 
 function build() {
+  const client = globalThis[CLIENT_KEY];
+  if (!client) throw new Error("metrics client not loaded");
   const registry = new client.Registry();
   const keyLabels = isKeyLabelsEnabled();
   // Per-key and per-team series are opt-in (METRICS_KEY_LABELS=true): names are
@@ -32,7 +51,7 @@ function build() {
   const m = {
     registry,
     keyLabels,
-    knownModels: new Set(),
+    knownModels: new Map(), // provider -> Set of model label values admitted so far
     requests: new client.Counter({
       name: "ninerouter_requests_total",
       help: "Upstream requests handled, one per upstream attempt (combo/account fallbacks count each attempt).",

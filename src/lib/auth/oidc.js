@@ -220,8 +220,12 @@ export async function verifyOidcIdToken({
   const { payload } = await jwtVerify(idToken, jwks, {
     issuer,
     audience,
-    nonce,
+    algorithms: ["RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512", "EdDSA"],
   });
+  // jose does not check the nonce for us: compare it, or a replayed id_token is accepted.
+  if (nonce !== undefined && payload.nonce !== nonce) {
+    throw new Error("OIDC id_token nonce does not match this sign-in");
+  }
   return payload;
 }
 
@@ -231,4 +235,9 @@ export function pickOidcDisplayName(payload = {}) {
 
 export function pickOidcEmail(payload = {}) {
   return payload.email || "";
+}
+
+// email_verified is a boolean, but some providers send the string "true".
+export function isOidcEmailVerified(payload = {}) {
+  return payload.email_verified === true || payload.email_verified === "true";
 }

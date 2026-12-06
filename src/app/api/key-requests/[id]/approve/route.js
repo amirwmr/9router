@@ -13,14 +13,21 @@ export async function POST(request, { params }) {
   const { id } = await params;
   const body = await request.json().catch(() => ({}));
   const grant = {};
-  if (body.name) grant.name = String(body.name).trim();
+  if (body.name) {
+    grant.name = String(body.name).trim();
+    if (grant.name.length > 100) return NextResponse.json({ error: "Name must be at most 100 characters" }, { status: 400 });
+  }
   if (body.teamId !== undefined) grant.teamId = body.teamId || null;
-  if (body.models !== undefined) grant.models = Array.isArray(body.models) ? body.models : [];
+  if (body.models !== undefined) {
+    grant.models = Array.isArray(body.models) ? body.models : [];
+    if (grant.models.length > 50 || grant.models.some((m) => String(m).length > 200)) return NextResponse.json({ error: "Too many or too long model names" }, { status: 400 });
+  }
   if (body.limits !== undefined || body.expiresAt !== undefined) {
     const checked = validateLimitsInput({ ...(body.limits || {}), ...(body.expiresAt !== undefined ? { expiresAt: body.expiresAt } : {}) }, { withExpiry: true });
     if (!checked.ok) return NextResponse.json({ error: checked.error }, { status: 400 });
     const { expiresAt, ...limits } = checked.value;
     if (body.limits !== undefined) grant.limits = limits;
+    if (expiresAt && new Date(expiresAt) <= new Date()) return NextResponse.json({ error: "The expiry date must be in the future" }, { status: 400 });
     if (expiresAt !== undefined) grant.expiresAt = expiresAt;
   }
   const principal = await resolvePrincipal(request);

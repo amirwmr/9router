@@ -48,7 +48,20 @@ export async function PUT(request, { params }) {
     if (scope && isActive === true && existing.teamId && !(await isMember(existing.teamId, scope.userId))) {
       return NextResponse.json({ error: "You are no longer a member of this key's team" }, { status: 403 });
     }
-    if (isActive !== undefined) updateData.isActive = isActive;
+    if (isActive !== undefined) {
+      if (typeof isActive !== "boolean") {
+        return NextResponse.json({ error: "isActive must be true or false" }, { status: 400 });
+      }
+      if (scope) {
+        // A person cannot undo what an administrator switched off.
+        if (isActive && existing.disabledByAdmin) {
+          return NextResponse.json({ error: "This key was disabled by an administrator" }, { status: 403 });
+        }
+      } else {
+        updateData.disabledByAdmin = !isActive;
+      }
+      updateData.isActive = isActive;
+    }
     if (access !== undefined || ownerUserId !== undefined || teamId !== undefined || limits !== undefined) {
       if (scope) return NextResponse.json({ error: "Administrator access required" }, { status: 403 });
     }

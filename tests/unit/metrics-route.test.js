@@ -37,8 +37,9 @@ function req(headers = {}, cookie) {
   };
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   process.env.METRICS_ENABLED = "true";
+  await registry.loadMetricsClient();
   delete process.env.METRICS_TOKEN;
   registry.resetMetricsForTests();
   mocks.verify.mockResolvedValue(true);

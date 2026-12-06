@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getRequestDetails } from "@/lib/requestDetailsDb";
-import { resolveLogViewer, logScopeFor } from "@/lib/requestLog/access";
+import { resolveLogViewer, logScopeFor, stripIdentity } from "@/lib/requestLog/access";
 
 /**
  * GET /api/usage/request-details
@@ -42,6 +42,7 @@ export async function GET(request) {
     if (scope) filter.scope = scope;
 
     const result = await getRequestDetails(filter);
+    if (viewer.role === "anonymous") result.details = (result.details || []).map(stripIdentity);
     return NextResponse.json(result);
   } catch (error) {
     console.error("[API] Failed to get request details:", error);

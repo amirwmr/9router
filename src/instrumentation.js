@@ -26,5 +26,12 @@ export async function register() {
     // here, not from the UI bootstrap, so it runs on a server that never renders a page.
     const { startRequestLogRetention } = await import("@/lib/requestLog/retention.js");
     startRequestLogRetention();
+
+    // prom-client is loaded here at start (and never when metrics are off), so the first
+    // request is counted too.
+    if (String(process.env.METRICS_ENABLED || "").toLowerCase() === "true") {
+      const { loadMetricsClient } = await import("@/lib/metrics/registry.js");
+      await loadMetricsClient().catch((e) => console.warn("[metrics] cannot load prom-client:", e.message));
+    }
   }
 }

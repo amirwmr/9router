@@ -6,6 +6,7 @@
 import { hasTrustedPeerHeaders } from "./trustedPeer.js";
 import { getAdapter } from "../db/driver.js";
 import { makeKv } from "../db/helpers/kvStore.js";
+import { parseJson, stringifyJson } from "../db/helpers/jsonCol.js";
 import { isSharedDatabase } from "../cluster/instance.js";
 
 const MAX_FAILS_BEFORE_LOCK = 5;
@@ -13,7 +14,8 @@ const LOCK_STEPS_MS = [30_000, 120_000, 600_000, 1_800_000]; // 30s, 2m, 10m, 30
 const FAIL_WINDOW_MS = 60 * 60 * 1000; // 1h since last fail → auto reset
 
 const attempts = new Map(); // ip → { fails, lockUntil, lockLevel, lastFailAt } (single instance)
-const sharedAttempts = makeKv("loginAttempts");
+const SCOPE = "loginAttempts";
+const sharedAttempts = makeKv(SCOPE);
 
 function now() { return Date.now(); }
 
@@ -44,10 +46,36 @@ function entryAfterFail(previous, at = now()) {
   return e;
 }
 
-// Read-modify-write of one client's entry, serialised across instances.
+// Read-modify-write of one client's entry across instances, without a lock and
+// without a dedicated connection: /api/auth/login is public, so a flood of failures
+// must not pin pool connections or open new ones. Compare-and-set on the stored text;
+// a lost race re-reads and recomputes.
+const CAS_ATTEMPTS = 32;
 async function updateShared(ip, fn) {
   const db = await getAdapter();
-  return db.withAdvisoryLock(`login:${ip}`, async () => fn(liveEntry(await sharedAttempts.get(ip))), { timeoutMs: 5000 });
+  let next;
+  for (let i = 0; i < CAS_ATTEMPTS; i++) {
+    const row = await db.get(`SELECT value FROM kv WHERE scope = ? AND key = ?`, [SCOPE, ip]);
+    next = fn(liveEntry(row ? parseJson(row.value, null) : null));
+    const value = stringifyJson(next);
+    const res = row
+      ? await db.run(`UPDATE kv SET value = ? WHERE scope = ? AND key = ? AND value = ?`, [value, SCOPE, ip, row.value])
+      : await db.run(`INSERT INTO kv(scope, key, value) VALUES(?, ?, ?) ON CONFLICT(scope, key) DO NOTHING`, [SCOPE, ip, value]);
+    if (res.changes === 1) { purgeSoon(); return next; }
+    await new Promise((r) => setTimeout(r, Math.random() * 4 * (i + 1))); // spread the retries of a burst
+  }
+  return next; // persistent contention on one address: count it locally rather than fail the login
+}
+
+// Entries are removed on success; failures that never succeed would stay forever, so
+// sweep expired ones now and then.
+let lastPurge = 0;
+function purgeSoon() {
+  if (now() - lastPurge < 10 * 60_000) return;
+  lastPurge = now();
+  sharedAttempts.getAll().then(async (all) => {
+    for (const [ip, e] of Object.entries(all)) if (!liveEntry(e)) await sharedAttempts.remove(ip);
+  }).catch(() => {});
 }
 
 export async function checkLock(ip) {
@@ -60,11 +88,7 @@ export async function checkLock(ip) {
 export async function recordFail(ip) {
   let e;
   if (isSharedDatabase()) {
-    e = await updateShared(ip, async (current) => {
-      const next = entryAfterFail(current);
-      await sharedAttempts.set(ip, next);
-      return next;
-    });
+    e = await updateShared(ip, (current) => entryAfterFail(current));
   } else {
     e = entryAfterFail(liveEntry(attempts.get(ip)));
     attempts.set(ip, e);

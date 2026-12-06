@@ -90,6 +90,8 @@ export const TABLES = {
       // Owner of the key (users.id). NULL = created by an administrator for the
       // installation as a whole (every key that existed before multi-user).
       ownerUserId: "TEXT",
+      // 1 = switched off by an administrator; its owner cannot switch it back on.
+      disabledByAdmin: "INTEGER DEFAULT 0",
       // Earlier key strings of a rotated key. Not valid for authentication; kept so
       // usage rows recorded under them stay attributed.
       retiredKeys: "TEXT",
@@ -205,6 +207,9 @@ export const TABLES = {
       subject: "TEXT NOT NULL",
       username: "TEXT",
       email: "TEXT",
+      // 1 = the identity provider vouched for the address (OIDC email_verified). Only a
+      // verified address can match an administrator rule.
+      emailVerified: "INTEGER DEFAULT 0",
       name: "TEXT",
       role: "TEXT NOT NULL DEFAULT 'user'",
       // 1 = role was set by an administrator and is not recomputed from config.

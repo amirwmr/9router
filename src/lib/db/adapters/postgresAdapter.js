@@ -72,6 +72,13 @@ function buildPoolConfig(url) {
   return config;
 }
 
+const guarded = new WeakSet();
+function guardClient(client) {
+  if (guarded.has(client)) return;
+  guarded.add(client);
+  client.on("error", (e) => console.warn(`[DB] PostgreSQL client error: ${e.message}`));
+}
+
 const CHANNEL_RE = /^[a-z_][a-z0-9_]{0,62}$/;
 const LISTEN_BACKOFF_MAX_MS = 5000;
 
@@ -124,6 +131,27 @@ export async function createPostgresAdapter(url) {
     }
   }
 
+  // Self-rescheduling: every failed attempt (server still down, auth error) plans the
+  // next one, so the listener comes back whenever the database does.
+  let reconnectTimer = null;
+  function scheduleReconnect() {
+    if (closing || reconnectTimer || listenClient) return;
+    const delay = listenerBackoff;
+    listenerBackoff = Math.min(listenerBackoff * 2, LISTEN_BACKOFF_MAX_MS);
+    reconnectTimer = setTimeout(async () => {
+      reconnectTimer = null;
+      if (closing || listenClient) return;
+      try {
+        await ensureListener();
+        // Notifications sent while we were deaf are gone: tell every subscriber.
+        for (const ch of listeners.keys()) fanOut(ch, null);
+      } catch {
+        scheduleReconnect();
+      }
+    }, delay);
+    reconnectTimer.unref?.();
+  }
+
   function ensureListener() {
     if (listenClient) return Promise.resolve();
     if (!listenConnecting) {
@@ -132,17 +160,18 @@ export async function createPostgresAdapter(url) {
         const drop = () => {
           if (listenClient !== c) return;
           listenClient = null;
-          if (closing) return;
-          setTimeout(() => {
-            ensureListener().then(() => { for (const ch of listeners.keys()) fanOut(ch, null); }).catch(() => {});
-          }, listenerBackoff).unref?.();
-          listenerBackoff = Math.min(listenerBackoff * 2, LISTEN_BACKOFF_MAX_MS);
+          scheduleReconnect();
         };
         c.on("notification", (m) => fanOut(m.channel, m.payload ?? ""));
         c.on("error", drop);
         c.on("end", drop);
-        await c.connect();
-        for (const ch of listeners.keys()) await c.query(`LISTEN ${ch}`);
+        try {
+          await c.connect();
+          for (const ch of listeners.keys()) await c.query(`LISTEN ${ch}`);
+        } catch (e) {
+          c.end().catch(() => {});
+          throw e;
+        }
         listenClient = c;
         listenerBackoff = 250;
       })().finally(() => { listenConnecting = null; });
@@ -192,6 +221,10 @@ export async function createPostgresAdapter(url) {
         }
       }
       const client = await pool.connect();
+      // A checked-out client is no longer covered by the pool's idle-client handler:
+      // a backend killed or a failover between two statements would emit an unhandled
+      // 'error' event and crash the process. The failing statement still rejects.
+      guardClient(client);
       let broken = false;
       try {
         await client.query("BEGIN");
@@ -226,7 +259,9 @@ export async function createPostgresAdapter(url) {
     // even if this process dies mid-way.
     async withAdvisoryLock(name, fn, { timeoutMs = 60_000, pollMs = 100 } = {}) {
       const key = `9router:lock:${name}`;
-      const client = new pg.Client(poolConfig);
+      // TCP keepalive: a NAT or proxy that drops an idle connection would silently
+      // release the lock while fn() still runs.
+      const client = new pg.Client({ ...poolConfig, keepAlive: true, keepAliveInitialDelayMillis: 10_000 });
       client.on("error", () => {}); // a dead lock connection surfaces through the query below
       await client.connect();
       let held = false;
@@ -308,7 +343,12 @@ export async function createPostgresAdapter(url) {
       const first = !set;
       if (!set) { set = new Set(); listeners.set(channel, set); }
       set.add(handler);
-      await ensureListener();
+      try {
+        await ensureListener();
+      } catch (e) {
+        scheduleReconnect(); // the handler stays registered and starts receiving once the database is back
+        throw e;
+      }
       if (first && listenClient) await listenClient.query(`LISTEN ${channel}`);
       return () => { set.delete(handler); };
     },
@@ -324,6 +364,7 @@ export async function createPostgresAdapter(url) {
     async ping() { await pool.query("SELECT 1"); return true; },
     async close() {
       closing = true;
+      if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
       if (listenClient) { const c = listenClient; listenClient = null; await c.end().catch(() => {}); }
       await pool.end();
     },

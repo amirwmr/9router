@@ -41,6 +41,7 @@ describe("algonet seams", () => {
     teams = await import("@/lib/db/repos/teamsRepo.js");
     keysRepo = await import("@/lib/db/repos/apiKeysRepo.js");
     metrics = await import("@/lib/metrics/index.js");
+    await (await import("@/lib/metrics/registry.js")).loadMetricsClient(); // done at server start in production
     ctxMod = await import("@/sse/services/requestContext.js");
     keyAccess = await import("@/sse/services/keyAccess.js");
     await db.updateSettings({ requireLogin: true, adminUsers: "boss", enableObservability: true, observabilityBatchSize: 1000, observabilityFlushIntervalMs: 600000 });

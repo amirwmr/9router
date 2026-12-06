@@ -1386,7 +1386,8 @@ DATABASE_URL=postgres://user:password@db.example.com:5432/9router \
 ```
 
 - PostgreSQL 12 or newer. The tables are created on first start; nothing else to install.
-- If `DATABASE_URL` is set and the database cannot be reached, 9router stops with an error. It never falls back to a local SQLite file, so the data cannot split in two.
+- If `DATABASE_URL` is set and the database cannot be reached, requests fail with an error and 9router keeps retrying the connection; it never falls back to a local SQLite file, so the data cannot split in two.
+- If a SQLite database already exists in `DATA_DIR` and the PostgreSQL database is empty, 9router refuses to start (an injected `DATABASE_URL` would otherwise look like data loss). Move the data with `scripts/migrate-sqlite-to-postgres.mjs`, or set `DATABASE_ALLOW_EMPTY=true` to start fresh on PostgreSQL on purpose.
 - TLS: use `?sslmode=require` in the URL (or `PGSSLMODE`); `PGSSLROOTCERT=/path/ca.pem` adds a private CA bundle.
 - Pool and limits: `DATABASE_POOL_MAX` (10), `DATABASE_STATEMENT_TIMEOUT_MS` (30000), `DATABASE_CONNECT_TIMEOUT_MS` (10000).
 - File backups under `db/backups/` are SQLite-only; with PostgreSQL, back the database up with `pg_dump`, PITR or snapshots.

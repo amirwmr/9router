@@ -47,8 +47,9 @@ function sample(text, name, labels = {}) {
   return seen ? total : 0;
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   process.env.METRICS_ENABLED = "true";
+  await registry.loadMetricsClient();
   delete process.env.METRICS_KEY_LABELS;
   delete process.env.METRICS_TOKEN;
   registry.resetMetricsForTests();
@@ -84,14 +85,28 @@ describe("label normalisation", () => {
     expect(metricsLib.upstreamErrorKind(502, "connect ETIMEDOUT")).toBe("timeout");
     expect(metricsLib.upstreamErrorKind(500)).toBe("other");
   });
-  it("caps distinct model labels", () => {
-    for (let i = 0; i < registry.MAX_MODEL_LABELS + 20; i++) {
-      metricsLib.startRequest({ endpoint: "/v1/messages", provider: "p", model: `m${i}` }).finish({ status: 200 });
+  it("caps distinct model labels per provider, and only models that answered take a slot", async () => {
+    // made-up model names fail upstream: they are all "other" and take no slot
+    for (let i = 0; i < registry.MAX_MODEL_LABELS + 50; i++) {
+      metricsLib.startRequest({ endpoint: "/v1/messages", provider: "p", model: `junk${i}` }).finish({ status: 404 });
     }
-    return scrape().then((t) => {
-      expect(t).toContain('model="other"');
-      expect(sample(t, "ninerouter_requests_total", { model: "other" })).toBe(20);
-    });
+    // a real model arriving afterwards is still reported under its own name
+    metricsLib.startRequest({ endpoint: "/v1/messages", provider: "p", model: "real-model" }).finish({ status: 200 });
+    // successes fill the provider's list; the next new name is "other"
+    for (let i = 0; i < registry.MAX_MODEL_LABELS; i++) {
+      metricsLib.startRequest({ endpoint: "/v1/messages", provider: "p", model: `ok${i}` }).finish({ status: 200 });
+    }
+    // another provider has its own list
+    metricsLib.startRequest({ endpoint: "/v1/messages", provider: "q", model: "q-model" }).finish({ status: 200 });
+    // and a model admitted earlier keeps its label when it fails later
+    metricsLib.startRequest({ endpoint: "/v1/messages", provider: "p", model: "real-model" }).finish({ status: 500 });
+    const t = await scrape();
+    expect(sample(t, "ninerouter_requests_total", { provider: "p", model: "real-model" })).toBe(2);
+    expect(sample(t, "ninerouter_requests_total", { provider: "q", model: "q-model" })).toBe(1);
+    expect(sample(t, "ninerouter_requests_total", { provider: "p", model: "other" })).toBe(registry.MAX_MODEL_LABELS + 50 + 1); // junk + the one success past the cap
+    expect(t).not.toContain("junk");
+    const series = t.split("\n").filter((l) => l.startsWith("ninerouter_requests_total{")).length;
+    expect(series).toBeLessThanOrEqual(registry.MAX_MODEL_LABELS + 4);
   });
 });
 

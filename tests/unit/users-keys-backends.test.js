@@ -198,4 +198,61 @@ describe.each(backends)("users and keys on $name", ({ name }) => {
     expect(detail.keys).toHaveLength(1);
     expect(detail.usage.totals.requests).toBe(2);
   });
+
+  it("a key an administrator switched off stays off: its owner cannot switch it back on", async () => {
+    const k = (await db.getApiKeys({ ownerUserId: alice.id }))[0];
+    const params = { params: Promise.resolve({ id: k.id }) };
+    // isActive must be a real boolean ("false" is a truthy string)
+    expect((await keyRoute.PUT(req("t-alice", { method: "PUT", body: { isActive: "false" } }), params)).status).toBe(400);
+    expect((await keyRoute.PUT(req("t-boss", { method: "PUT", body: { isActive: false } }), params)).status).toBe(200);
+    expect((await db.getApiKeyById(k.id)).disabledByAdmin).toBe(true);
+    expect((await keyRoute.PUT(req("t-alice", { method: "PUT", body: { isActive: true } }), params)).status).toBe(403);
+    expect(await db.validateApiKey(k.key)).toBe(false);
+    expect((await keyRoute.PUT(req("t-boss", { method: "PUT", body: { isActive: true } }), params)).status).toBe(200);
+    expect((await db.getApiKeyById(k.id)).disabledByAdmin).toBe(false);
+    // the owner's own switch-off is theirs to undo
+    expect((await keyRoute.PUT(req("t-alice", { method: "PUT", body: { isActive: false } }), params)).status).toBe(200);
+    expect((await keyRoute.PUT(req("t-alice", { method: "PUT", body: { isActive: true } }), params)).status).toBe(200);
+  });
+
+  it("the last administrator who can sign in cannot be demoted or disabled", async () => {
+    const before = await db.getSettings();
+    await db.updateSettings({
+      authMode: "oidc", oidcIssuerUrl: "https://idp.example", oidcClientId: "c", oidcClientSecret: "s",
+      passwordLoginDisabled: true, adminUsers: "boss",
+    });
+    try {
+      const boss = { params: Promise.resolve({ id: admin.id }) };
+      const demote = await userRoute.PATCH(req("t-boss", { method: "PATCH", body: { role: "user" } }), boss);
+      expect(demote.status).toBe(409);
+      expect((await userRoute.PATCH(req("t-boss", { method: "PATCH", body: { disabled: true } }), boss)).status).toBe(409);
+      expect((await repo.getUserById(admin.id))).toMatchObject({ disabled: false, roleLocked: false });
+      // With a second enabled administrator the first may step down.
+      const second = { params: Promise.resolve({ id: alice.id }) };
+      expect((await userRoute.PATCH(req("t-boss", { method: "PATCH", body: { role: "admin" } }), second)).status).toBe(200);
+      expect((await userRoute.PATCH(req("t-boss", { method: "PATCH", body: { role: "user" } }), boss)).status).toBe(200);
+      await userRoute.PATCH(req("t-boss", { method: "PATCH", body: { role: null } }), boss);
+      await userRoute.PATCH(req("t-boss", { method: "PATCH", body: { role: null } }), second);
+    } finally {
+      await db.updateSettings({
+        authMode: before.authMode ?? "password", oidcIssuerUrl: before.oidcIssuerUrl ?? "", oidcClientId: before.oidcClientId ?? "",
+        oidcClientSecret: before.oidcClientSecret ?? "", passwordLoginDisabled: before.passwordLoginDisabled ?? false, adminUsers: "boss",
+      });
+    }
+  });
+
+  it("an unverified e-mail address cannot claim an administrator rule (end to end through sign-in provisioning)", async () => {
+    const { identityFromOidc, provisionSsoUser } = await import("@/lib/auth/ssoUsers.js");
+    const settings = { adminUsers: "ceo@corp.com" };
+    const fake = await provisionSsoUser(identityFromOidc({ sub: "m-1", preferred_username: "mallory", email: "ceo@corp.com", email_verified: false }, settings, {}), settings, {});
+    expect(fake.role).toBe("user");
+    const real = await provisionSsoUser(identityFromOidc({ sub: "c-1", preferred_username: "carol", email: "ceo@corp.com", email_verified: true }, settings, {}), settings, {});
+    expect(real.role).toBe("admin");
+    // a failed userinfo call must not wipe the stored groups
+    await provisionSsoUser(identityFromOidc({ sub: "g-1", preferred_username: "gina", groups: ["/ops"] }, settings, {}), settings, {});
+    const kept = await provisionSsoUser(identityFromOidc({ sub: "g-1", preferred_username: "gina" }, settings, {}, { groupsKnown: false }), settings, {});
+    expect(kept.user.groups).toEqual(["/ops"]);
+    const cleared = await provisionSsoUser(identityFromOidc({ sub: "g-1", preferred_username: "gina" }, settings, {}), settings, {});
+    expect(cleared.user.groups).toEqual([]);
+  });
 });
