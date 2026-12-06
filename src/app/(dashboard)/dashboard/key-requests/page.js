@@ -17,6 +17,15 @@ const limitsText = (l = {}) => [
   l.rpm != null && `${l.rpm} req/min`,
 ].filter(Boolean).join(", ") || "no limits";
 
+// What was decided about a request, in one line: who, why, and what the key got.
+function decisionText(r) {
+  const who = r.decidedBy ? `by ${r.decidedBy}` : "";
+  const why = r.decisionReason ? `: ${r.decisionReason}` : "";
+  if (!r.granted) return who + why;
+  const models = r.granted.models?.length ? `, models ${r.granted.models.join(", ")}` : "";
+  return `${who}${why} · granted ${limitsText(r.granted.limits)}${models}`;
+}
+
 export default function KeyRequestsPage() {
   const [data, setData] = useState(null);
   const [teams, setTeams] = useState([]);
@@ -102,7 +111,7 @@ export default function KeyRequestsPage() {
                 <td className="py-1.5 pr-2">{new Date(r.createdAt).toLocaleDateString()}</td>
                 <td className="pr-2">{r.name}<div className="text-text-muted">{r.userName}{r.teamName ? ` · ${r.teamName}` : ""}</div></td>
                 <td className="pr-2"><Badge>{r.status}</Badge></td>
-                <td className="text-text-muted">{r.decidedBy ? `by ${r.decidedBy}` : ""}{r.decisionReason ? `: ${r.decisionReason}` : ""}{r.granted ? ` · granted ${limitsText(r.granted.limits)}${r.granted.models?.length ? `, models ${r.granted.models.join(", ")}` : ""}` : ""}</td>
+                <td className="text-text-muted">{decisionText(r)}</td>
               </tr>
             ))}
           </tbody>

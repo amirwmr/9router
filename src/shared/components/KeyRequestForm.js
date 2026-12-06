@@ -47,8 +47,8 @@ export default function KeyRequestForm({ teams = [], initial = {}, submitLabel =
       </div>
       {withPurpose && (
         <div className="flex flex-col gap-1.5">
-          <label className="text-sm font-medium text-text-main">What is it for?</label>
-          <textarea rows={3} className="w-full p-2 text-sm bg-surface-2 rounded-[10px]" value={v.purpose} onChange={set("purpose")} />
+          <label htmlFor="key-request-purpose" className="text-sm font-medium text-text-main">What is it for?</label>
+          <textarea id="key-request-purpose" rows={3} className="w-full p-2 text-sm bg-surface-2 rounded-[10px]" value={v.purpose} onChange={set("purpose")} />
         </div>
       )}
       <div><Button loading={busy} disabled={!v.name.trim() || (withPurpose && v.purpose.trim().length < 5)} onClick={submit}>{submitLabel}</Button></div>
