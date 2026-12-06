@@ -1,6 +1,12 @@
 import { getAdapter } from "../driver.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
 import { subscribe } from "../../cluster/events.js";
+import { createLogQueue } from "../../requestLog/queue.js";
+import { buildLogRecord } from "../../requestLog/record.js";
+import { bodyStoreKind, putBodies, getBodies } from "../../requestLog/bodyStore.js";
+import { getQueueLimits, getRetentionDays, shouldScrubValues } from "../../requestLog/config.js";
+import { createHash } from "node:crypto";
+import { isSensitiveHeader } from "open-sse/utils/redact.js";
 
 const DEFAULT_MAX_RECORDS = 200;
 const DEFAULT_BATCH_SIZE = 20;
@@ -58,21 +64,54 @@ async function getObservabilityConfig() {
   return cachedConfig;
 }
 
-let writeBuffer = [];
-let flushTimer = null;
-let isFlushing = false;
+// ---- request log write path -------------------------------------------------------
 
+// Legacy helper kept for its test: removes (not masks) credential headers.
 function sanitizeHeaders(headers) {
   if (!headers || typeof headers !== "object") return {};
-  const sensitiveKeys = ["authorization", "x-api-key", "cookie", "token", "api-key"];
-  const sanitized = { ...headers };
-  for (const key of Object.keys(sanitized)) {
-    if (sensitiveKeys.some((s) => key.toLowerCase().includes(s))) delete sanitized[key];
-  }
-  return sanitized;
+  return Object.fromEntries(Object.entries(headers).filter(([k]) => !isSensitiveHeader(k)));
 }
 
 export const __test__ = { sanitizeHeaders };
+
+const logObservers = new Set();
+
+/** Observer for metrics: called with (event, n) where event is dropped|written|failed|bodyFailed. */
+export function registerRequestLogObserver(fn) {
+  logObservers.add(fn);
+  return () => logObservers.delete(fn);
+}
+
+function emit(event, n = 1) {
+  for (const fn of logObservers) {
+    try { fn(event, n); } catch { /* observers must not break logging */ }
+  }
+}
+
+const extraStats = { bodyFailed: 0 };
+
+const KEY_CACHE_TTL_MS = 60_000;
+const KEY_CACHE_MAX = 500;
+const keyCache = new Map(); // sha256(raw key) -> { info, at }
+subscribe("apiKeys", () => keyCache.clear());
+
+// Who the presented key belongs to. Reads the whole row so an `ownerUserId` column
+// (added by the users feature) is picked up when it exists and ignored when it does not.
+async function resolveKeyInfo(rawKey) {
+  if (!rawKey || typeof rawKey !== "string") return null;
+  const hash = createHash("sha256").update(rawKey).digest("hex");
+  const hit = keyCache.get(hash);
+  if (hit && Date.now() - hit.at < KEY_CACHE_TTL_MS) return hit.info;
+  let info = null;
+  try {
+    const db = await getAdapter();
+    const row = await db.get(`SELECT * FROM apiKeys WHERE key = ?`, [rawKey]);
+    if (row) info = { id: row.id, name: row.name, ownerUserId: row.ownerUserId ?? null };
+  } catch { /* leave unattributed */ }
+  if (keyCache.size >= KEY_CACHE_MAX) keyCache.delete(keyCache.keys().next().value);
+  keyCache.set(hash, { info, at: Date.now() });
+  return info;
+}
 
 function generateDetailId(model) {
   const timestamp = new Date().toISOString();
@@ -81,99 +120,204 @@ function generateDetailId(model) {
   return `${timestamp}-${random}-${modelPart}`;
 }
 
-function truncateField(obj, maxSize) {
-  const str = JSON.stringify(obj || {});
-  if (str.length > maxSize) {
-    return { _truncated: true, _originalSize: str.length, _preview: str.substring(0, 200) };
-  }
-  return obj || {};
+async function pool(items, limit, fn) {
+  let i = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (i < items.length) { const item = items[i++]; await fn(item); }
+  });
+  await Promise.all(workers);
 }
 
-async function flushToDatabase() {
-  if (isFlushing) return;
-  if (writeBuffer.length === 0) return;
-  isFlushing = true;
-  try {
-    // Drain entire buffer (loop in case more pushed during await)
-    while (writeBuffer.length > 0) {
-      const items = writeBuffer.splice(0, writeBuffer.length);
-      const db = await getAdapter();
-      const config = await getObservabilityConfig();
+const COLUMNS = [
+  "id", "timestamp", "provider", "model", "connectionId", "status", "data",
+  "apiKeyId", "apiKeyName", "ownerUserId", "requestedModel", "endpoint", "httpStatus",
+  "inputTokens", "outputTokens", "cachedTokens", "cacheCreationTokens", "reasoningTokens",
+  "latencyMs", "ttftMs", "clientIp", "userAgent", "bodyStore", "bodyKey", "bodyBytes",
+];
+const UPSERT_SQL = `INSERT INTO requestDetails(${COLUMNS.join(", ")}) VALUES(${COLUMNS.map(() => "?").join(", ")}) ON CONFLICT(id) DO UPDATE SET ${COLUMNS.filter((c) => c !== "id").map((c) => `${c} = excluded.${c}`).join(", ")}`;
 
-      await db.transaction(async () => {
-        for (const item of items) {
-          if (!item.id) item.id = generateDetailId(item.model);
-          if (!item.timestamp) item.timestamp = new Date().toISOString();
-          if (item.request?.headers) item.request.headers = sanitizeHeaders(item.request.headers);
-
-          const record = {
-            id: item.id,
-            provider: item.provider || null,
-            model: item.model || null,
-            connectionId: item.connectionId || null,
-            timestamp: item.timestamp,
-            status: item.status || null,
-            latency: item.latency || {},
-            tokens: item.tokens || {},
-            request: truncateField(item.request, config.maxJsonSize),
-            providerRequest: truncateField(item.providerRequest, config.maxJsonSize),
-            providerResponse: truncateField(item.providerResponse, config.maxJsonSize),
-            response: truncateField(item.response, config.maxJsonSize),
-            pxpipe: item.pxpipe || undefined,
-          };
-
-          await db.run(
-            `INSERT INTO requestDetails(id, timestamp, provider, model, connectionId, status, data) VALUES(?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET timestamp = excluded.timestamp, provider = excluded.provider, model = excluded.model, connectionId = excluded.connectionId, status = excluded.status, data = excluded.data`,
-            [record.id, record.timestamp, record.provider, record.model, record.connectionId, record.status, stringifyJson(record)]
-          );
-        }
-
-        const cnt = await db.get(`SELECT COUNT(*) as c FROM requestDetails`);
-        if (cnt && cnt.c > config.maxRecords) {
-          await db.run(
-            `DELETE FROM requestDetails WHERE id IN (SELECT id FROM requestDetails ORDER BY timestamp ASC LIMIT ?)`,
-            [cnt.c - config.maxRecords]
-          );
-        }
-      });
-    }
-  } catch (e) {
-    console.error("[requestDetailsRepo] Batch write failed:", e);
-  } finally {
-    isFlushing = false;
-  }
+async function existingBodyKeys(db, ids) {
+  if (!ids.length) return new Map();
+  const rows = await db.all(`SELECT id, bodyKey FROM requestDetails WHERE bodyKey IS NOT NULL AND id IN (${ids.map(() => "?").join(",")})`, ids);
+  return new Map(rows.map((r) => [r.id, r.bodyKey]));
 }
 
-export async function saveRequestDetail(detail) {
+async function processBatch(items) {
+  const db = await getAdapter();
   const config = await getObservabilityConfig();
-  if (!config.enabled) {return;}
+  const kind = bodyStoreKind();
+  const limits = getQueueLimits();
+  const scrub = shouldScrubValues();
 
-  writeBuffer.push(detail);
+  const records = [];
+  for (const item of items) {
+    if (!item.id) item.id = generateDetailId(item.model);
+    if (!item.timestamp) item.timestamp = new Date().toISOString();
+    const key = await resolveKeyInfo(item.apiKey);
+    records.push(buildLogRecord(item, {
+      key,
+      maxBodyBytes: kind === "s3" ? limits.maxBodyBytes : config.maxJsonSize,
+      previewChars: kind === "s3" ? 2000 : 200,
+      scrub,
+    }));
+    // Redacting a large prompt is CPU work: let other requests run in between.
+    await new Promise((r) => setImmediate(r));
+  }
 
-  // Trigger immediate flush if batch threshold reached.
-  // flushToDatabase() drains entire buffer in a loop, so all pushes during await are persisted.
-  if (writeBuffer.length >= config.batchSize) {
-    if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
-    flushToDatabase().catch((e) => console.error("[requestDetailsRepo] flush err:", e));
-  } else if (!flushTimer) {
-    flushTimer = setTimeout(() => {
-      flushTimer = null;
-      flushToDatabase().catch(() => {});
-    }, config.flushIntervalMs);
+  if (kind === "s3") {
+    const keys = await existingBodyKeys(db, records.map((r) => r.meta.id));
+    await pool(records, 4, async (rec) => {
+      rec.bodyStore = "s3";
+      rec.bodyKey = keys.get(rec.meta.id) || null;
+      if (rec.meta.interim) return; // bodies of a streamed request arrive with its completion
+      try {
+        const { key, bytes } = await putBodies({ id: rec.meta.id, timestamp: rec.meta.timestamp, bodies: rec.bodies, existingKey: rec.bodyKey });
+        rec.bodyKey = key;
+        rec.bodyBytes = bytes;
+      } catch (e) {
+        extraStats.bodyFailed++;
+        emit("bodyFailed");
+        rec.meta.bodyError = "store_failed";
+        console.error("[requestLog] body store write failed:", e?.message || e);
+      }
+    });
+  }
+
+  await db.transaction(async () => {
+    for (const rec of records) {
+      const c = rec.columns;
+      const inline = kind === "db";
+      const data = stringifyJson(inline ? { ...rec.meta, ...rec.bodies } : rec.meta);
+      await db.run(UPSERT_SQL, [
+        c.id, c.timestamp, c.provider, c.model, c.connectionId, c.status, data,
+        c.apiKeyId, c.apiKeyName, c.ownerUserId, c.requestedModel, c.endpoint, c.httpStatus,
+        c.inputTokens, c.outputTokens, c.cachedTokens, c.cacheCreationTokens, c.reasoningTokens,
+        c.latencyMs, c.ttftMs, c.clientIp, c.userAgent,
+        inline ? "db" : "s3", rec.bodyKey || null, rec.bodyBytes ?? null,
+      ]);
+    }
+
+    // The old count cap only applies to the plain database store with no retention
+    // policy: trimming rows of an object store would orphan their objects.
+    if (kind === "db" && getRetentionDays() === 0) {
+      const cnt = await db.get(`SELECT COUNT(*) as c FROM requestDetails`);
+      if (cnt && cnt.c > config.maxRecords) {
+        await db.run(
+          `DELETE FROM requestDetails WHERE id IN (SELECT id FROM requestDetails ORDER BY timestamp ASC LIMIT ?)`,
+          [cnt.c - config.maxRecords]
+        );
+      }
+    }
+  });
+  return { written: records.length };
+}
+
+const queue = createLogQueue({
+  maxItems: () => getQueueLimits().maxItems,
+  batchSize: () => cachedConfig?.batchSize || DEFAULT_BATCH_SIZE,
+  flushIntervalMs: () => cachedConfig?.flushIntervalMs || DEFAULT_FLUSH_INTERVAL_MS,
+  process: processBatch,
+  onEvent: emit,
+});
+
+/** Persist everything queued now (shutdown, tests). */
+export function flushRequestLogs() {
+  return queue.flush();
+}
+
+export function getRequestLogStats() {
+  return { ...queue.stats(), bodyFailed: extraStats.bodyFailed, bodyStore: bodyStoreKind(), retentionDays: getRetentionDays() };
+}
+
+/**
+ * Queue a request for the log. Returns quickly and never throws: when logging is off
+ * nothing happens, when the queue is full the record is dropped and counted.
+ */
+export async function saveRequestDetail(detail) {
+  try {
+    const config = await getObservabilityConfig();
+    if (!config.enabled || !detail) return;
+    if (!detail.id) detail.id = generateDetailId(detail.model);
+    if (!detail.timestamp) detail.timestamp = new Date().toISOString();
+    queue.enqueue(detail.id, detail);
+  } catch (e) {
+    console.error("[requestDetailsRepo] enqueue failed:", e?.message || e);
   }
 }
 
+// ---- read path ---------------------------------------------------------------------
+
+const LIST_COLUMNS = `id, timestamp, provider, model, requestedModel, connectionId, status, httpStatus, endpoint, apiKeyId, apiKeyName, ownerUserId, inputTokens, outputTokens, cachedTokens, cacheCreationTokens, reasoningTokens, latencyMs, ttftMs, clientIp, userAgent, bodyStore, bodyKey, CASE WHEN inputTokens IS NULL THEN data ELSE NULL END AS legacy`;
+
+const likeEscape = (s) => String(s).replace(/[!%_]/g, (c) => `!${c}`);
+
+function summaryFromRow(row) {
+  if (row.legacy !== null && row.legacy !== undefined) return parseJson(row.legacy, {});
+  return {
+    id: row.id,
+    timestamp: row.timestamp,
+    provider: row.provider,
+    model: row.model,
+    requestedModel: row.requestedModel,
+    connectionId: row.connectionId,
+    status: row.status,
+    httpStatus: row.httpStatus,
+    endpoint: row.endpoint,
+    apiKeyId: row.apiKeyId,
+    apiKeyName: row.apiKeyName,
+    ownerUserId: row.ownerUserId,
+    clientIp: row.clientIp,
+    userAgent: row.userAgent,
+    tokens: {
+      prompt_tokens: row.inputTokens || 0,
+      completion_tokens: row.outputTokens || 0,
+      cached_tokens: row.cachedTokens || 0,
+      cache_creation_input_tokens: row.cacheCreationTokens || 0,
+      reasoning_tokens: row.reasoningTokens || 0,
+    },
+    latency: { ttft: row.ttftMs || 0, total: row.latencyMs || 0 },
+    bodyStore: row.bodyStore || "db",
+  };
+}
+
+/**
+ * Filtered, paged list of log summaries (no bodies).
+ * filter: provider, model, connectionId, status, httpStatus, apiKeyId, apiKeyName,
+ *   ownerUserId, endpoint, q (text over metadata), startDate, endDate, page, pageSize,
+ *   scope ({ ownerUserId } | { apiKeyIds: [...] } from requestLog/access.js).
+ */
 export async function getRequestDetails(filter = {}) {
   const db = await getAdapter();
   const conds = [];
   const params = [];
 
   if (filter.provider) { conds.push("provider = ?"); params.push(filter.provider); }
-  if (filter.model) { conds.push("model = ?"); params.push(filter.model); }
+  if (filter.model) { conds.push("(model = ? OR requestedModel = ?)"); params.push(filter.model, filter.model); }
   if (filter.connectionId) { conds.push("connectionId = ?"); params.push(filter.connectionId); }
   if (filter.status) { conds.push("status = ?"); params.push(filter.status); }
+  if (filter.httpStatus) { conds.push("httpStatus = ?"); params.push(Number(filter.httpStatus)); }
+  if (filter.apiKeyId) { conds.push("apiKeyId = ?"); params.push(filter.apiKeyId); }
+  if (filter.apiKeyName) { conds.push("apiKeyName = ?"); params.push(filter.apiKeyName); }
+  if (filter.ownerUserId) { conds.push("ownerUserId = ?"); params.push(filter.ownerUserId); }
+  if (filter.endpoint) { conds.push("endpoint = ?"); params.push(filter.endpoint); }
   if (filter.startDate) { conds.push("timestamp >= ?"); params.push(new Date(filter.startDate).toISOString()); }
   if (filter.endDate) { conds.push("timestamp <= ?"); params.push(new Date(filter.endDate).toISOString()); }
+  if (filter.q) {
+    const like = `%${likeEscape(String(filter.q).toLowerCase())}%`;
+    const cols = ["id", "provider", "model", "requestedModel", "endpoint", "apiKeyName", "clientIp", "userAgent"];
+    conds.push(`(${cols.map((c) => `LOWER(${c}) LIKE ? ESCAPE '!'`).join(" OR ")})`);
+    params.push(...cols.map(() => like));
+  }
+  if (filter.scope) {
+    const { ownerUserId, apiKeyIds } = filter.scope;
+    const parts = [];
+    if (ownerUserId) { parts.push("ownerUserId = ?"); params.push(ownerUserId); }
+    if (Array.isArray(apiKeyIds)) {
+      if (apiKeyIds.length) { parts.push(`apiKeyId IN (${apiKeyIds.map(() => "?").join(",")})`); params.push(...apiKeyIds); }
+    }
+    // A scope that names nothing matches nothing, never everything.
+    conds.push(parts.length ? `(${parts.join(" OR ")})` : "1 = 0");
+  }
 
   const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
   const cntRow = await db.get(`SELECT COUNT(*) as c FROM requestDetails ${where}`, params);
@@ -185,10 +329,10 @@ export async function getRequestDetails(filter = {}) {
   const offset = (page - 1) * pageSize;
 
   const rows = await db.all(
-    `SELECT data FROM requestDetails ${where} ORDER BY timestamp DESC LIMIT ? OFFSET ?`,
+    `SELECT ${LIST_COLUMNS} FROM requestDetails ${where} ORDER BY timestamp DESC LIMIT ? OFFSET ?`,
     [...params, pageSize, offset]
   );
-  const details = rows.map((r) => parseJson(r.data, {}));
+  const details = rows.map(summaryFromRow);
 
   return {
     details,
@@ -202,15 +346,50 @@ export async function getDistinctProviders() {
   return rows.map((r) => r.provider);
 }
 
+/**
+ * One log with its bodies. Bodies kept in an object store are fetched now; if that
+ * fails the metadata is still returned with `bodyError` set.
+ */
 export async function getRequestDetailById(id) {
   const db = await getAdapter();
-  const row = await db.get(`SELECT data FROM requestDetails WHERE id = ?`, [id]);
-  return row ? parseJson(row.data, null) : null;
+  const row = await db.get(`SELECT data, bodyStore, bodyKey, apiKeyId, ownerUserId FROM requestDetails WHERE id = ?`, [id]);
+  if (!row) return null;
+  const detail = parseJson(row.data, null);
+  if (!detail) return detail;
+  if (row.bodyStore === "s3") {
+    if (!row.bodyKey) {
+      if (!detail.bodyError) detail.bodyPending = true;
+    } else {
+      try {
+        const bodies = await getBodies(row.bodyKey);
+        if (bodies) Object.assign(detail, bodies);
+        else detail.bodyError = "object_missing";
+      } catch (e) {
+        detail.bodyError = "fetch_failed";
+        console.error("[requestLog] body fetch failed:", e?.message || e);
+      }
+    }
+  }
+  // Ownership as stored, for the access check (the log's own data repeats it).
+  detail.apiKeyId = detail.apiKeyId ?? row.apiKeyId ?? null;
+  detail.ownerUserId = detail.ownerUserId ?? row.ownerUserId ?? null;
+  return detail;
+}
+
+export async function getDistinctApiKeys() {
+  const db = await getAdapter();
+  const rows = await db.all(`SELECT DISTINCT apiKeyId, apiKeyName FROM requestDetails WHERE apiKeyId IS NOT NULL ORDER BY apiKeyName ASC`);
+  return rows.map((r) => ({ id: r.apiKeyId, name: r.apiKeyName }));
+}
+
+export async function getDistinctModels() {
+  const db = await getAdapter();
+  const rows = await db.all(`SELECT DISTINCT model FROM requestDetails WHERE model IS NOT NULL ORDER BY model ASC`);
+  return rows.map((r) => r.model);
 }
 
 const _shutdownHandler = async () => {
-  if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
-  if (writeBuffer.length > 0) await flushToDatabase();
+  await queue.flush();
 };
 
 function ensureShutdownHandler() {
