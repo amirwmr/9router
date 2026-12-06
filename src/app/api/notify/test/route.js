@@ -13,5 +13,5 @@ export async function POST() {
   const result = await deliver({ type: "test" }, { retries: 0 });
   return result.ok
     ? NextResponse.json({ ok: true })
-    : NextResponse.json({ ok: false, error: result.error || "The webhook did not accept the message" }, { status: 502 });
+    : NextResponse.json({ ok: false, error: "The webhook did not accept the message (the details are in the server log)" }, { status: 502 });
 }
