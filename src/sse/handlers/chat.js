@@ -29,6 +29,9 @@ import { getProjectIdForConnection } from "open-sse/services/projectId.js";
 import { stripModelContextMarker } from "open-sse/utils/modelMarkers.js";
 import { getKeyAccessContext, enforceKeyAccess, filterAdapterModels } from "../services/keyAccess.js";
 import { resolveSmartChoice } from "../services/systemoneRouter.js";
+import { recordFallback } from "@/lib/metrics/index.js";
+
+const onComboFallback = () => recordFallback("combo");
 
 /**
  * Handle chat completion request
@@ -148,6 +151,7 @@ export async function handleChat(request, clientRawRequest = null) {
         adapterAdded
       ),
       log,
+      onFallback: onComboFallback,
       comboName: modelStr,
       comboStrategy,
       comboStickyLimit,
@@ -180,6 +184,7 @@ export async function handleChat(request, clientRawRequest = null) {
         adapterAdded
       ),
       log,
+      onFallback: onComboFallback,
       comboName: modelStr,
       comboStrategy: getActiveAdapterStrategy(requiredCapabilities, settings)
     });
@@ -243,6 +248,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
           adapterAdded
         ),
         log,
+        onFallback: onComboFallback,
         comboName: modelStr,
         comboStrategy,
         comboStickyLimit,
@@ -388,6 +394,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
 
     if (shouldFallback) {
       log.warn("FALLBACK", `⇄ ACC:${credentials.connectionName} UNAVAILABLE (${result.status}) → NEXT ACCOUNT`);
+      recordFallback("account");
       excludeConnectionIds.add(credentials.connectionId);
       lastError = result.error;
       lastStatus = result.status;
