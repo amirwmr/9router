@@ -113,7 +113,7 @@ export default function MyPage() {
                 <div className="text-sm font-medium">{k.name}</div>
                 <code className="text-xs text-text-muted font-mono">{maskKey(k.key)}</code>
               </div>
-              {k.teamId && <span className="text-xs text-text-muted">{(me.teams.find((t) => t.id === k.teamId) || {}).name || "team"}</span>}
+              {k.teamId && <span className="text-xs text-text-muted">{me.teams.find((t) => t.id === k.teamId)?.name || "team"}</span>}
               <Badge>{k.isActive ? "active" : "disabled"}</Badge>
               <Button size="xs" variant="outline" disabled={busy} onClick={() => toggle(k)}>{k.isActive ? "Disable" : "Enable"}</Button>
               <Button size="xs" variant="outline" disabled={busy} onClick={() => rotate(k.id)}>Rotate</Button>

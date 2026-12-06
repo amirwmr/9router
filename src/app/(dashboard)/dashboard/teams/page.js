@@ -11,6 +11,11 @@ async function api(url, init) {
   if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
   return data;
 }
+// Who a usage row belongs to: a member's name, the installation's own keys, or the raw id.
+function usageLabel(uid, member) {
+  if (member) return member.name || member.username;
+  return uid === "unattributed" ? "installation keys" : uid;
+}
 const json = (method, body) => ({ method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
 export default function TeamsPage() {
@@ -136,14 +141,14 @@ export default function TeamsPage() {
               <tbody>
                 {Object.entries(detail.usage.byUser).map(([uid, v]) => {
                   const m = detail.members.find((x) => x.userId === uid);
-                  return <tr key={uid} className="border-t border-border-subtle"><td className="py-1">{m ? (m.name || m.username) : uid === "unattributed" ? "installation keys" : uid}</td><td>{fmt(v.requests)}</td><td>{fmt(v.promptTokens)}</td><td>{fmt(v.completionTokens)}</td></tr>;
+                  return <tr key={uid} className="border-t border-border-subtle"><td className="py-1">{usageLabel(uid, m)}</td><td>{fmt(v.requests)}</td><td>{fmt(v.promptTokens)}</td><td>{fmt(v.completionTokens)}</td></tr>;
                 })}
               </tbody>
             </table>
           </Card>
 
           <div>
-            <Button variant="danger" size="sm" onClick={() => { if (window.confirm(`Delete team "${detail.team.name}"? Its keys are switched off and its accounts released.`)) guard(async () => { await api(`/api/teams/${detail.team.id}`, { method: "DELETE" }); setDetail(null); setSelected(null); loadAll(); }); }}>Delete team</Button>
+            <Button variant="danger" size="sm" onClick={() => { if (window.confirm(`Delete team "${detail.team.name}"? Its keys are switched off and its accounts released.`)) void guard(async () => { await api(`/api/teams/${detail.team.id}`, { method: "DELETE" }); setDetail(null); setSelected(null); loadAll(); }); }}>Delete team</Button>
           </div>
         </>
       )}

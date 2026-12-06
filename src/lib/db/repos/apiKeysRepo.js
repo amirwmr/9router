@@ -26,7 +26,8 @@ export async function getApiKeys({ ownerUserId, teamId } = {}) {
   const params = [];
   if (ownerUserId) { where.push("ownerUserId = ?"); params.push(ownerUserId); }
   if (teamId) { where.push("teamId = ?"); params.push(teamId); }
-  const rows = await db.all(`SELECT * FROM apiKeys${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY createdAt ASC`, params);
+  const clause = where.length ? ` WHERE ${where.join(" AND ")}` : "";
+  const rows = await db.all(`SELECT * FROM apiKeys${clause} ORDER BY createdAt ASC`, params);
   return rows.map(rowToKey);
 }
 
