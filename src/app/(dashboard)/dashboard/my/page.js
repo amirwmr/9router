@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Card, Button, Input, Badge, Select } from "@/shared/components";
 import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
+import KeyRequestForm from "@/shared/components/KeyRequestForm";
 
 function maskKey(key) {
   return key && key.length > 14 ? `${key.slice(0, 8)}…${key.slice(-4)}` : key;
@@ -33,13 +34,20 @@ export default function MyPage() {
   const [fresh, setFresh] = useState(null); // { id, key } shown right after create / rotate
   const { copy } = useCopyToClipboard(2000);
 
+  const [requests, setRequests] = useState([]);
+  const [showRequest, setShowRequest] = useState(false);
   const [tick, setTick] = useState(0);
   const load = useCallback(() => setTick((t) => t + 1), []);
   useEffect(() => {
     let alive = true;
-    fetch("/api/me", { cache: "no-store" })
-      .then((res) => (res.ok ? res.json() : Promise.reject(new Error("Could not load your account."))))
-      .then((data) => { if (alive) setMe(data); })
+    Promise.all([fetch("/api/me", { cache: "no-store" }), fetch("/api/me/key-requests", { cache: "no-store" })])
+      .then(async ([res, rq]) => {
+        if (!res.ok) throw new Error("Could not load your account.");
+        const data = await res.json();
+        const reqs = rq.ok ? (await rq.json()).requests : [];
+        return [data, reqs];
+      })
+      .then(([data, reqs]) => { if (alive) { setMe(data); setRequests(reqs); } })
       .catch((e) => { if (alive) setError(e.message); });
     return () => { alive = false; };
   }, [tick]);
@@ -68,6 +76,18 @@ export default function MyPage() {
   const rotate = async (id) => {
     if (!window.confirm("Rotate this key? The current key stops working immediately.")) return;
     const data = await call(`/api/keys/${id}/rotate`, { method: "POST" });
+    if (data) { setFresh({ id: data.id, key: data.key }); load(); }
+  };
+  const sendRequest = async (form) => {
+    const data = await call("/api/me/key-requests", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(form) });
+    if (data) { setShowRequest(false); load(); }
+  };
+  const withdraw = async (id) => {
+    await call(`/api/me/key-requests/${id}`, { method: "DELETE" });
+    load();
+  };
+  const claim = async (id) => {
+    const data = await call(`/api/me/key-requests/${id}/claim`, { method: "POST" });
     if (data) { setFresh({ id: data.id, key: data.key }); load(); }
   };
   const toggle = async (k) => {
@@ -148,6 +168,27 @@ export default function MyPage() {
         ) : (
           <p className="text-sm text-text-muted mt-4">Creating keys is turned off. Ask an administrator for a key.</p>
         )}
+      </Card>
+
+      <Card title="Request a key" subtitle="Ask an administrator for a key with the models, limits and expiry you need. You are told here when it is decided."
+        action={<Button size="xs" variant="outline" onClick={() => setShowRequest((v) => !v)}>{showRequest ? "Close" : "New request"}</Button>}>
+        {showRequest && <KeyRequestForm teams={me.teams} busy={busy} onSubmit={sendRequest} />}
+        <div className="flex flex-col divide-y divide-border-subtle mt-2">
+          {requests.length === 0 && !showRequest && <p className="text-sm text-text-muted">No requests yet.</p>}
+          {requests.map((r) => (
+            <div key={r.id} className="flex flex-wrap items-center gap-3 py-2 text-sm">
+              <div className="min-w-0 flex-1">
+                <div className="font-medium">{r.name}{r.teamName ? <span className="text-xs text-text-muted"> · {r.teamName}</span> : null}</div>
+                <div className="text-xs text-text-muted">{new Date(r.createdAt).toLocaleString()} · {r.purpose}</div>
+                {r.status === "rejected" && <div className="text-xs text-red-500">Rejected: {r.decisionReason}</div>}
+                {r.status === "approved" && <div className="text-xs text-green-600">Approved{r.decidedBy ? ` by ${r.decidedBy}` : ""}.{r.claimed ? " The key was shown already; find it under Your keys." : " Show the key once, then copy it."}</div>}
+              </div>
+              <Badge>{r.status}</Badge>
+              {r.status === "approved" && !r.claimed && <Button size="xs" disabled={busy} onClick={() => claim(r.id)}>Show my key</Button>}
+              {r.status === "pending" && <Button size="xs" variant="outline" disabled={busy} onClick={() => withdraw(r.id)}>Withdraw</Button>}
+            </div>
+          ))}
+        </div>
       </Card>
 
       <Card title="Your usage" subtitle="Last 30 days, requests made with your keys.">
