@@ -63,7 +63,7 @@ describe("My keys page", () => {
     const team = screen.getAllByRole("combobox")[0];
     fireEvent.change(team, { target: { value: "t2" } });
     fireEvent.click(create);
-    await screen.findByText("sk-new-key");
+    expect(await screen.findByText("sk-new-key")).toBeTruthy();
     expect(f.calls.find((c) => c.path === "/api/keys" && c.method === "POST").body).toEqual({ name: "ci", teamId: "t2" });
     fireEvent.click(screen.getAllByText("Copy")[1]);
     await waitFor(() => expect(navigator.clipboard.writeText).toHaveBeenCalledWith("sk-new-key"));
@@ -78,7 +78,7 @@ describe("My keys page", () => {
     fireEvent.click(screen.getAllByText("Rotate")[0]);
     expect(f.calls.some((c) => c.path.endsWith("/rotate"))).toBe(false);
     fireEvent.click(screen.getAllByText("Rotate")[0]);
-    await screen.findByText("sk-rotated");
+    expect(await screen.findByText("sk-rotated")).toBeTruthy();
     fireEvent.click(screen.getAllByText("Delete")[1]);
     await waitFor(() => expect(f.calls.some((c) => c.method === "DELETE" && c.path === "/api/keys/k2")).toBe(true));
     fireEvent.click(screen.getByText("Enable"));
@@ -97,13 +97,13 @@ describe("My keys page", () => {
     fireEvent.click(screen.getByText("Withdraw"));
     await waitFor(() => expect(f.calls.some((c) => c.method === "DELETE" && c.path === "/api/me/key-requests/r1")).toBe(true));
     fireEvent.click(screen.getByText("Show my key"));
-    await screen.findByText("sk-claimed");
+    expect(await screen.findByText("sk-claimed")).toBeTruthy();
   });
 
   it("explains when key creation is off and when there is no usage", async () => {
     mockFetch(routes({ "GET /api/me": { ...me, selfService: false, keys: [], teams: [], usage: { totals: { requests: 0 } } }, "GET /api/me/key-requests": { requests: [] } }));
     render(h(MyPage));
-    await screen.findByText(/Creating keys is turned off/);
+    expect(await screen.findByText(/Creating keys is turned off/)).toBeTruthy();
     expect(screen.getByText("You have no keys yet.")).toBeTruthy();
     expect(screen.getAllByText("No requests yet.").length).toBe(2);
   });
@@ -114,10 +114,10 @@ describe("My keys page", () => {
     await ready();
     fireEvent.change(screen.getByPlaceholderText("laptop, ci, …"), { target: { value: "x" } });
     fireEvent.click(screen.getByText("Create key"));
-    await screen.findByText("limit reached");
+    expect(await screen.findByText("limit reached")).toBeTruthy();
     cleanup();
     mockFetch({ "GET /api/me": fail(401, "no"), "GET /api/me/key-requests": {} });
     render(h(MyPage));
-    await screen.findByText("Could not load your account.");
+    expect(await screen.findByText("Could not load your account.")).toBeTruthy();
   });
 });

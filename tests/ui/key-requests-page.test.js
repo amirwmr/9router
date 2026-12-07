@@ -25,7 +25,7 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 describe("Key requests page", () => {
   it("shows what is waiting and what was decided", async () => {
     render(h(KeyRequestsPage));
-    await screen.findByText("Waiting for a decision (2)");
+    expect(await screen.findByText("Waiting for a decision (2)")).toBeTruthy();
     expect(screen.getByText(/Wants: models m1, m2 · 1,000\/day, 5,000\/month, 10 req\/min · until 2027-01-01/)).toBeTruthy();
     expect(screen.getByText(/Wants: models all · no limits/)).toBeTruthy();
     expect(screen.getByText(/by admin: ok · granted 5\/day, models m/)).toBeTruthy();
@@ -35,14 +35,14 @@ describe("Key requests page", () => {
 
   it("approves a request as asked", async () => {
     render(h(KeyRequestsPage));
-    await screen.findByText("Waiting for a decision (2)");
+    expect(await screen.findByText("Waiting for a decision (2)")).toBeTruthy();
     fireEvent.click(screen.getAllByText("Approve")[0]);
     await waitFor(() => expect(f.calls.some((c) => c.path === "/api/key-requests/r1/approve")).toBe(true));
   });
 
   it("approves with edited terms", async () => {
     render(h(KeyRequestsPage));
-    await screen.findByText("Waiting for a decision (2)");
+    expect(await screen.findByText("Waiting for a decision (2)")).toBeTruthy();
     fireEvent.click(screen.getAllByText("Edit")[0]);
     fireEvent.change(screen.getByDisplayValue("1000"), { target: { value: "2000" } });
     fireEvent.click(screen.getByText("Approve with these terms"));
@@ -54,7 +54,7 @@ describe("Key requests page", () => {
 
   it("rejects only with a reason", async () => {
     render(h(KeyRequestsPage));
-    await screen.findByText("Waiting for a decision (2)");
+    expect(await screen.findByText("Waiting for a decision (2)")).toBeTruthy();
     fireEvent.click(screen.getAllByText("Reject")[0]);
     const send = screen.getByText("Reject request");
     expect(send.closest("button").disabled).toBe(true);
@@ -65,27 +65,27 @@ describe("Key requests page", () => {
 
   it("saves and tests the webhook", async () => {
     render(h(KeyRequestsPage));
-    await screen.findByText("Waiting for a decision (2)");
+    expect(await screen.findByText("Waiting for a decision (2)")).toBeTruthy();
     fireEvent.change(screen.getByPlaceholderText(/chat.example.com/), { target: { value: "https://new/hook" } });
     fireEvent.click(screen.getByText("Save"));
-    await screen.findByText("Saved");
+    expect(await screen.findByText("Saved")).toBeTruthy();
     fireEvent.click(screen.getByText("Send test"));
-    await screen.findByText("Test message sent");
+    expect(await screen.findByText("Test message sent")).toBeTruthy();
     expect(f.calls.find((c) => c.method === "PATCH").body.notifyWebhookUrl).toBe("https://new/hook");
   });
 
   it("shows an error of an action and an empty list", async () => {
     mockFetch({ "GET /api/key-requests": { requests: [] }, "GET /api/teams": { teams: [] }, "GET /api/settings": {}, "POST /api/notify/test": fail(502, "webhook refused") });
     render(h(KeyRequestsPage));
-    await screen.findByText("Nothing is waiting.");
+    expect(await screen.findByText("Nothing is waiting.")).toBeTruthy();
     expect(screen.getByText("No decided requests yet.")).toBeTruthy();
     fireEvent.click(screen.getByText("Send test"));
-    await screen.findByText("webhook refused");
+    expect(await screen.findByText("webhook refused")).toBeTruthy();
   });
 
   it("shows the loading error", async () => {
     mockFetch({ "GET /api/key-requests": fail(403, "admins only"), "GET /api/teams": {}, "GET /api/settings": {} });
     render(h(KeyRequestsPage));
-    await screen.findByText("admins only");
+    expect(await screen.findByText("admins only")).toBeTruthy();
   });
 });

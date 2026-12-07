@@ -35,9 +35,9 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 const open = async () => {
   render(h(TeamsPage));
-  await screen.findByText("Core");
+  expect(await screen.findByText("Core")).toBeTruthy();
   fireEvent.click(screen.getByText("Open"));
-  await screen.findByText("Core: members");
+  expect(await screen.findByText("Core: members")).toBeTruthy();
 };
 
 describe("Teams page", () => {
@@ -55,7 +55,7 @@ describe("Teams page", () => {
 
   it("creates a team from the form and opens it", async () => {
     render(h(TeamsPage));
-    await screen.findByText("Core");
+    expect(await screen.findByText("Core")).toBeTruthy();
     const create = screen.getByText("Create team");
     expect(create.closest("button").disabled).toBe(true);
     fireEvent.change(screen.getByPlaceholderText("platform"), { target: { value: "Ops" } });
@@ -102,15 +102,15 @@ describe("Teams page", () => {
   it("shows an error from the server", async () => {
     f.mockImplementation(async () => ({ ok: false, status: 500, json: async () => ({ error: "boom" }) }));
     render(h(TeamsPage));
-    await screen.findByText("boom");
+    expect(await screen.findByText("boom")).toBeTruthy();
   });
 
   it("shows an action's error and keeps the page", async () => {
     mockFetch({ "GET /api/teams": { teams: [] }, "GET /api/users": { users: [] }, "GET /api/providers": {}, "POST /api/teams": fail(400, "name taken") });
     render(h(TeamsPage));
-    await screen.findByText("No teams yet.");
+    expect(await screen.findByText("No teams yet.")).toBeTruthy();
     fireEvent.change(screen.getByPlaceholderText("platform"), { target: { value: "X" } });
     fireEvent.click(screen.getByText("Create team"));
-    await screen.findByText("name taken");
+    expect(await screen.findByText("name taken")).toBeTruthy();
   });
 });

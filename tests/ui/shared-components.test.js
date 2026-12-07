@@ -29,21 +29,21 @@ describe("KeyLimitsControl", () => {
     const onChanged = vi.fn();
     render(h(KeyLimitsControl, { apiKey, onChanged }));
     fireEvent.click(screen.getByText("Edit"));
-    await screen.findByText(/used 10, 1,490 left/);
+    expect(await screen.findByText(/used 10, 1,490 left/)).toBeTruthy();
     fireEvent.change(screen.getAllByPlaceholderText("no limit")[0], { target: { value: "99" } });
     fireEvent.click(screen.getByText("Save limits"));
     await waitFor(() => expect(onChanged).toHaveBeenCalledWith({ limits: { dailyTokens: 99 } }));
     expect(f.calls.find((c) => c.method === "PUT").body.limits.dailyTokens).toBe(99);
-    await screen.findByText("Limits: 99/day");
+    expect(await screen.findByText("Limits: 99/day")).toBeTruthy();
   });
 
   it("shows the server's error and keeps the editor open", async () => {
     mockFetch({ "GET /api/keys/k1": fail(500, "x"), "PUT /api/keys/k1": fail(400, "limit too low") });
     render(h(KeyLimitsControl, { apiKey }));
     fireEvent.click(screen.getByText("Edit"));
-    await screen.findByText("Save limits");
+    expect(await screen.findByText("Save limits")).toBeTruthy();
     fireEvent.click(screen.getByText("Save limits"));
-    await screen.findByText("limit too low");
+    expect(await screen.findByText("limit too low")).toBeTruthy();
   });
 });
 
@@ -66,7 +66,7 @@ describe("ConnectionTeamSelect", () => {
     const select = await screen.findByRole("combobox");
     expect(select.value).toBe("__shared__");
     fireEvent.change(select, { target: { value: "t1" } });
-    await screen.findByText("Saved");
+    expect(await screen.findByText("Saved")).toBeTruthy();
     fireEvent.change(select, { target: { value: "" } });
     await waitFor(() => expect(f.calls.filter((c) => c.method === "PUT").map((c) => c.body)).toEqual([{ teamId: "t1" }, { teamId: null }]));
     fireEvent.change(select, { target: { value: "__shared__" } });
@@ -78,7 +78,7 @@ describe("ConnectionTeamSelect", () => {
     render(h(ConnectionTeamSelect, { connection: { id: "c1", teamId: "t1" } }));
     const select = await screen.findByRole("combobox");
     fireEvent.change(select, { target: { value: "" } });
-    await screen.findByText("Could not save");
+    expect(await screen.findByText("Could not save")).toBeTruthy();
   });
 });
 
