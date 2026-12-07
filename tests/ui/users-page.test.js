@@ -26,7 +26,7 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 describe("Users page", () => {
   it("lists people with their role, source and state", async () => {
     render(h(UsersPage));
-    await screen.findByText("Ann");
+    expect(await screen.findByText("Ann")).toBeTruthy();
     expect(screen.getByText("from ADMIN_USERS / ADMIN_GROUPS")).toBeTruthy();
     expect(screen.getByText("disabled")).toBeTruthy();
     expect(screen.getByDisplayValue("root, ann")).toBeTruthy();
@@ -35,7 +35,7 @@ describe("Users page", () => {
 
   it("changes roles, the lock and the switch", async () => {
     render(h(UsersPage));
-    await screen.findByText("Ann");
+    expect(await screen.findByText("Ann")).toBeTruthy();
     fireEvent.click(screen.getByText("Make user"));
     fireEvent.click(screen.getByText("Make admin"));
     fireEvent.click(screen.getByText("Use rules"));
@@ -48,9 +48,9 @@ describe("Users page", () => {
 
   it("shows the keys and usage of a person and closes them", async () => {
     render(h(UsersPage));
-    await screen.findByText("Ann");
+    expect(await screen.findByText("Ann")).toBeTruthy();
     fireEvent.click(screen.getAllByText("Keys & usage")[0]);
-    await screen.findByText("Ann: keys and usage (30 days)");
+    expect(await screen.findByText("Ann: keys and usage (30 days)")).toBeTruthy();
     expect(screen.getByText(/2 key\(s\): laptop, ci/)).toBeTruthy();
     expect(screen.getByText("gpt-x")).toBeTruthy();
     fireEvent.click(screen.getByText("Close"));
@@ -59,30 +59,30 @@ describe("Users page", () => {
 
   it("saves the admin rules", async () => {
     render(h(UsersPage));
-    await screen.findByText("Ann");
+    expect(await screen.findByText("Ann")).toBeTruthy();
     fireEvent.change(screen.getByPlaceholderText("ai-gateway-admins"), { target: { value: "ops" } });
     fireEvent.click(screen.getByText("Save"));
-    await screen.findByText(/Saved\. Roles are recomputed/);
+    expect(await screen.findByText(/Saved\. Roles are recomputed/)).toBeTruthy();
     expect(f.calls.find((c) => c.method === "PATCH" && c.path === "/api/settings").body.adminGroups).toBe("ops");
   });
 
   it("warns when no rule exists and shows a failed update", async () => {
     mockFetch({ "GET /api/users": { ...users, adminRules: { users: [], groups: [] }, users: [users.users[1]] }, "GET /api/settings": fail(500, "x"), "PATCH /api/users/*": fail(400, "last administrator"), "PATCH /api/settings": fail(500, "x") });
     render(h(UsersPage));
-    await screen.findByText(/No admin rule is configured/);
+    expect(await screen.findByText(/No admin rule is configured/)).toBeTruthy();
     fireEvent.click(screen.getByText("Enable"));
-    await screen.findByText("last administrator");
+    expect(await screen.findByText("last administrator")).toBeTruthy();
     fireEvent.click(screen.getByText("Save"));
-    await screen.findByText("Could not save");
+    expect(await screen.findByText("Could not save")).toBeTruthy();
   });
 
   it("says when nobody has signed in and when loading fails", async () => {
     mockFetch({ "GET /api/users": { adminRules: { users: [], groups: [] }, users: [] }, "GET /api/settings": {} });
     render(h(UsersPage));
-    await screen.findByText("Nobody has signed in through SSO yet.");
+    expect(await screen.findByText("Nobody has signed in through SSO yet.")).toBeTruthy();
     cleanup();
     mockFetch({ "GET /api/users": fail(500, "x"), "GET /api/settings": {} });
     render(h(UsersPage));
-    await screen.findByText("Could not load users.");
+    expect(await screen.findByText("Could not load users.")).toBeTruthy();
   });
 });
