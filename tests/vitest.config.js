@@ -1,10 +1,25 @@
 import { defineConfig } from "vitest/config";
+import { transformWithOxc } from "vite";
 import { resolve } from "path";
 import { fileURLToPath } from "url";
 
 const __dirname = fileURLToPath(new URL(".", import.meta.url));
 
+// The dashboard's React files are plain .js with JSX in them: compile those (and only those) as JSX.
+const jsxInJs = {
+  name: "jsx-in-js",
+  enforce: "pre",
+  async transform(code, id) {
+    const file = id.split("?")[0];
+    // Only the UI folders, and only files that really contain JSX.
+    if (!/\/src\/(app|shared)\/.*\.js$/.test(file) || !/<\/?[A-Za-z][\w.]*[\s>/]|<>|<\/>/.test(code)) return null;
+    // The file keeps its own name (the source map names it, and coverage reports it under that name).
+    return transformWithOxc(code, file, { lang: "jsx", jsx: { runtime: "automatic" } });
+  },
+};
+
 export default defineConfig({
+  plugins: [jsxInJs],
   test: {
     environment: "node",
     globals: true,
