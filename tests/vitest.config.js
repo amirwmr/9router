@@ -1,6 +1,7 @@
 import { defineConfig } from "vitest/config";
 import { transformWithOxc } from "vite";
 import { resolve } from "path";
+import { createRequire } from "module";
 import { fileURLToPath } from "url";
 
 const __dirname = fileURLToPath(new URL(".", import.meta.url));
@@ -36,6 +37,8 @@ export default defineConfig({
   resolve: {
     // Use array form so subpath aliases (e.g. "@/lib/db/index.js") resolve correctly.
     alias: [
+      // jsdom brings its own (newer) undici into tests/node_modules; the application and its tests must use the one of the application.
+      { find: /^undici$/, replacement: createRequire(resolve(__dirname, "../package.json")).resolve("undici") },
       { find: /^open-sse\//, replacement: resolve(__dirname, "../open-sse") + "/" },
       { find: "open-sse", replacement: resolve(__dirname, "../open-sse") },
       { find: /^@\//, replacement: resolve(__dirname, "../src") + "/" },
