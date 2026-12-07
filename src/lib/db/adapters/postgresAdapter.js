@@ -13,12 +13,12 @@
 //  - A transaction owns one pooled connection. Statements issued inside its
 //    callback (also after an `await`) are routed to that connection through
 //    AsyncLocalStorage, so repo code needs no client plumbing.
-import fs from "node:fs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import pg from "pg";
 import { TABLES } from "../schema.js";
 import { translateSql, translateScript } from "../dialect.js";
 import { redactDatabaseUrl } from "../redact.js";
+import { withRootCert } from "../pgTls.js";
 
 const INT8 = 20;
 const NUMERIC = 1700;
@@ -49,7 +49,10 @@ function intFromEnv(name, fallback) {
 
 function buildPoolConfig(url) {
   const config = {
-    connectionString: url,
+    // TLS: `sslmode=` in the URL and the standard PGSSLMODE env are handled by
+    // node-postgres; PGSSLROOTCERT (a CA bundle file, e.g. a private CA) goes into the
+    // URL so it survives node-postgres's URL parsing (see pgTls.js).
+    connectionString: withRootCert(url, process.env.PGSSLROOTCERT, process.env.PGSSLMODE),
     max: intFromEnv("DATABASE_POOL_MAX", 10),
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: intFromEnv("DATABASE_CONNECT_TIMEOUT_MS", 10_000),
@@ -63,12 +66,6 @@ function buildPoolConfig(url) {
       },
     },
   };
-  // TLS: `sslmode=` in the URL and the standard PGSSLMODE env are handled by
-  // node-postgres. PGSSLROOTCERT (a CA bundle file, e.g. a private CA) is added here.
-  const rootCert = process.env.PGSSLROOTCERT;
-  if (rootCert && !/sslmode=disable/i.test(url) && process.env.PGSSLMODE !== "disable") {
-    config.ssl = { ca: fs.readFileSync(rootCert, "utf8"), rejectUnauthorized: true };
-  }
   return config;
 }
 
