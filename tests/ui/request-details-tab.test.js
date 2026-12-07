@@ -29,7 +29,7 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 describe("Request details tab", () => {
   it("lists the logs with key, status and tokens", async () => {
     render(h(RequestDetailsTab));
-    await screen.findByText("gpt-y");
+    expect(await screen.findByText("gpt-y")).toBeTruthy();
     expect(screen.getByText("ci", { selector: "td" })).toBeTruthy();
     expect(screen.getByText("200")).toBeTruthy();
     expect(screen.getByText("error")).toBeTruthy();
@@ -39,8 +39,8 @@ describe("Request details tab", () => {
 
   it("filters by key, model, status and search, and clears the filters", async () => {
     render(h(RequestDetailsTab));
-    await screen.findByText("gpt-y");
-    await waitFor(() => expect(screen.getByRole("option", { name: "ci" })).toBeTruthy());
+    expect(await screen.findByText("gpt-y")).toBeTruthy();
+    expect(await screen.findByRole("option", { name: "ci" })).toBeTruthy();
     fireEvent.change(screen.getByLabelText("API key"), { target: { value: "k1" } });
     fireEvent.change(screen.getByLabelText("Model"), { target: { value: "gpt-x" } });
     fireEvent.change(screen.getByLabelText("Status"), { target: { value: "error" } });
@@ -60,9 +60,9 @@ describe("Request details tab", () => {
 
   it("opens a log and shows the stored request, response and export link", async () => {
     render(h(RequestDetailsTab));
-    await screen.findByText("gpt-y");
+    expect(await screen.findByText("gpt-y")).toBeTruthy();
     fireEvent.click(screen.getAllByText("Detail")[0]);
-    await screen.findByText("hello");
+    expect(await screen.findByText("hello")).toBeTruthy();
     expect(screen.getByText("my-combo")).toBeTruthy();
     expect(screen.getByText(/owner u1/)).toBeTruthy();
     expect(screen.getByText(/HTTP 200/)).toBeTruthy();
@@ -75,32 +75,32 @@ describe("Request details tab", () => {
   it("explains a body that is missing, unreadable or still pending", async () => {
     mockFetch(routes({ "GET /api/usage/request-details/a1": { bodyError: "object_missing" }, "GET /api/usage/request-details/a2": { bodyError: "read_failed" } }));
     render(h(RequestDetailsTab));
-    await screen.findByText("gpt-y");
+    expect(await screen.findByText("gpt-y")).toBeTruthy();
     fireEvent.click(screen.getAllByText("Detail")[0]);
-    await screen.findByText(/were not found/);
+    expect(await screen.findByText(/were not found/)).toBeTruthy();
     fireEvent.click(screen.getAllByText("Detail")[1]);
-    await screen.findByText(/could not be read from the body store/);
+    expect(await screen.findByText(/could not be read from the body store/)).toBeTruthy();
     cleanup();
     mockFetch(routes({ "GET /api/usage/request-details/a1": { bodyPending: true } }));
     render(h(RequestDetailsTab));
-    await screen.findByText("gpt-y");
+    expect(await screen.findByText("gpt-y")).toBeTruthy();
     fireEvent.click(screen.getAllByText("Detail")[0]);
-    await screen.findByText(/still running/);
+    expect(await screen.findByText(/still running/)).toBeTruthy();
   });
 
   it("shows why a log could not be opened", async () => {
     mockFetch(routes({ "GET /api/usage/request-details/a1": fail(404, "x"), "GET /api/usage/request-details/a2": fail(500, "x") }));
     render(h(RequestDetailsTab));
-    await screen.findByText("gpt-y");
+    expect(await screen.findByText("gpt-y")).toBeTruthy();
     fireEvent.click(screen.getAllByText("Detail")[0]);
-    await screen.findByText("Log not found");
+    expect(await screen.findByText("Log not found")).toBeTruthy();
     fireEvent.click(screen.getAllByText("Detail")[1]);
-    await screen.findByText("Failed to load log");
+    expect(await screen.findByText("Failed to load log")).toBeTruthy();
   });
 
   it("shows an empty list", async () => {
     mockFetch(routes({ "GET /api/usage/request-details": { details: [], pagination: { page: 1, pageSize: 20, totalItems: 0, totalPages: 0 } } }));
     render(h(RequestDetailsTab));
-    await screen.findByText("No request details found");
+    expect(await screen.findByText("No request details found")).toBeTruthy();
   });
 });
