@@ -4,7 +4,7 @@ Unit tests for the `/v1/embeddings` endpoint implementation.
 
 ## Setup
 
-Install test dependencies from the `tests/` directory:
+Install the application's dependencies at the repository root first (`npm install`): the UI tests link the application's own `react` and `react-dom`, so that a component and Testing Library share one copy of React. Then install the test dependencies from the `tests/` directory:
 
 ```bash
 cd tests/ && npm install

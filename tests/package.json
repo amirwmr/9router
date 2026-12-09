@@ -13,6 +13,8 @@
     "@testing-library/react": "^16.3.3",
     "@vitest/coverage-v8": "^4.1.12",
     "jsdom": "^31.0.1",
+    "react": "file:../node_modules/react",
+    "react-dom": "file:../node_modules/react-dom",
     "vitest": "^4.1.12"
   },
   "engines": {
