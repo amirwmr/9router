@@ -91,20 +91,19 @@ describe("pool configuration and start", () => {
     expect(state.typesParser).toHaveBeenCalledWith(25, "text");
   });
 
-  it("adds the CA bundle of PGSSLROOTCERT unless TLS is switched off", async () => {
-    const fs = await import("node:fs");
-    const os = await import("node:os");
-    const path = await import("node:path");
-    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "pgca-")), "ca.pem");
-    fs.writeFileSync(file, "PEM");
+  it("passes the CA bundle of PGSSLROOTCERT in the URL unless TLS is switched off", async () => {
+    // node-postgres lets the parsed URL override an ssl object, so the CA travels as sslrootcert.
+    const file = "/etc/pg-ca/ca.crt";
     process.env.PGSSLROOTCERT = file;
-    await open();
-    expect(state.pools[0].config.ssl).toEqual({ ca: "PEM", rejectUnauthorized: true });
+    await open(`${URL_}?sslmode=require`);
+    expect(state.pools[0].config.connectionString)
+      .toBe(`${URL_}?sslmode=require&sslrootcert=${encodeURIComponent(file)}`);
+    expect(state.pools[0].config.ssl).toBeUndefined();
     await open(`${URL_}?sslmode=disable`);
-    expect(state.pools[1].config.ssl).toBeUndefined();
+    expect(state.pools[1].config.connectionString).toBe(`${URL_}?sslmode=disable`);
     process.env.PGSSLMODE = "disable";
     await open();
-    expect(state.pools[2].config.ssl).toBeUndefined();
+    expect(state.pools[2].config.connectionString).toBe(URL_);
   });
 
   it("fails fast with the password left out of the message", async () => {
